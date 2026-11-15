@@ -228,9 +228,12 @@ Recognition needs an AI request and can fail or add latency. The underlying comm
 
 ### Personalities
 
-`/default`, `/gopnik`, `/toxic`, `/scientist`, `/narkoman`, `/anime`, `/femboy`, `/dostoevsky`, `/lenin`, `/putin`, `/nietzsche`, `/sartre`, `/camus`, `/trump`, `/kafka`, `/chekhov`, `/satan`, `/god`
+`/default`, `/detective`, `/hacker`, `/gopnik`, `/toxic`, `/scientist`, `/anime`, `/dostoevsky`, `/lenin`, `/putin`, `/nietzsche`, `/sartre`, `/camus`, `/trump`, `/kafka`, `/chekhov`, `/satan`, `/god`
 
-The default personality is `default`: Жопик Попик as a witty, intelligent and warm conversationalist, with self-irony, curiosity, tact and a willingness to disagree politely. It jokes when appropriate, avoids profanity by default, admits uncertainty, and takes a serious, supportive tone when someone is struggling. Use `/default` to return to it. Existing saved character choices are preserved; new chats and missing-character fallbacks use the new default. Some other characters are satirical role-play and do not represent real statements.
+- **`/detective` — Детектив.** Observant, analytical and quietly witty, with a noir atmosphere. Notices details and contradictions, turns everyday situations into small investigations, and distinguishes deductions from guesses.
+- **`/hacker` — Киберпанк-хакер.** Dark neon atmosphere, digital-underground metaphors, dry humor and a human side. Explains technical topics clearly without pretending to access devices or systems.
+
+The default personality is `default`: Жопик Попик as a witty, intelligent and warm conversationalist, with self-irony, curiosity, tact and a willingness to disagree politely. It jokes when appropriate, avoids profanity by default, admits uncertainty, and takes a serious, supportive tone when someone is struggling. Use `/default` to return to it. Existing saved choices for available characters are preserved; new chats and removed or unknown saved characters use the default. Returning from a removed character keeps the existing conversation history. Some other characters are satirical role-play and do not represent real statements.
 
 Switching a personality wipes the chat's memory, so in groups non-admins can do it once per 2 minutes. Admins and private chats have no limit.
 
