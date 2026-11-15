@@ -7,7 +7,7 @@ The bot's language is Russian.
 ## Features
 
 - **Its own name.** The bot knows it is called «Жопик Попик» in every personality. Saying the name in a group (in any case, in common grammatical forms, with punctuation or hyphens between the words) counts as addressing the bot, so it replies without a mention or a reply.
-- **Reliable AI.** Groq first, then two OpenRouter models. When Groq's limit is reached the bot switches over and returns to Groq on its own once the limit is restored.
+- **Reliable AI.** Groq's main model first, then two more Groq models (each has its own daily quota), then two OpenRouter models. When a model's limit is reached the bot switches to the next one and returns to the first one on its own once its limit is restored.
 - **17 personalities.** Switch with a command, for example `/gopnik`, `/toxic`, `/nietzsche`. Full list with descriptions: `/characters`.
 - **Conversation memory.** Remembers the last 8 exchanges per chat and keeps them across restarts. In groups every message is stored with its author's name, so the bot knows who said what. Switching personality clears the memory.
 - **Group behavior.** In groups the bot answers when mentioned (`@botname`), when someone replies to its message, or when its name is said. In private chats it answers everything.
@@ -19,6 +19,7 @@ The bot's language is Russian.
 - **Mini-games and toys.** Rock, paper, scissors with REP bets, dice, 8-ball and a "choose for me" command.
 - **Psychological portrait.** `/portrait` generates a humorous profile of a user from their recent messages.
 - **Image generation.** `/draw` creates a picture from a text description (FLUX.1 schnell on Cloudflare Workers AI). Costs REP. Russian prompts are translated to English automatically for better results.
+- **Image recognition.** Send a photo (or an image as a file) and the bot looks at it and replies in character. In groups add the bot's name or an `@mention` to the caption, or reply to the bot with the photo. Stickers sent in private chats get a reply; in groups, send the sticker as a reply to the bot. You can also reply to any photo or sticker with a question and mention the bot. Static stickers are analyzed directly; animated and video stickers use their still thumbnail when available (motion is not analyzed). Uses vision-capable models only: Groq's `qwen/qwen3.8-27b` first, then the OpenRouter models that accept images, then `VISION_MODEL` if set. Images are limited to 3 MB. Pictures are never saved: only a text note stays in the memory.
 - **Meme generator.** `/meme` captions imgflip templates, including templates with three or four text fields.
 - **Utilities.** Weather, currency rates and web search.
 - **Anti-spam.** Per-user cooldowns on AI replies, `/meme`, `/draw` and personality switches, plus a daily `/draw` limit.
@@ -82,8 +83,13 @@ TAVILY_API_KEY=tvly-your_key
 | `BOT_TOKEN` | yes | Telegram bot token from @BotFather |
 | `GROQ_API_KEY` | yes | Groq API key |
 | `OPENROUTER_API_KEY` | yes | OpenRouter API key, used for the fallback models |
+| `GROQ_EXTRA_MODELS` | no | Comma-separated extra Groq models tried after the main one. Default `openai/gpt-oss-120b,openai/gpt-oss-20b`. Empty value turns them off. |
 | `OPENROUTER_MODEL` | no | First fallback model. Default `google/gemma-4-31b-it:free` |
-| `OPENROUTER_FALLBACK_MODEL` | no | Second fallback model. Default `openai/gpt-oss-120b` |
+| `OPENROUTER_FALLBACK_MODEL` | no | Second fallback model. Default `openai/gpt-oss-120b` (text only) |
+| `OPENROUTER_FALLBACK_MODEL_2` | no | Third OpenRouter model, tried after `OPENROUTER_FALLBACK_MODEL`. |
+| `OPENROUTER_EXTRA_MODELS` | no | Comma-separated extra OpenRouter models tried after the ones above. Has a built-in default list of free models. Empty value turns them off. |
+| `VISION_MODEL` | no | OpenRouter model used only for image requests, as the last fallback. It must accept images. |
+| `VISION_EXTRA_MODELS` | no | Comma-separated extra image-only models tried after `VISION_MODEL`. Default `nvidia/nemotron-3.5-super-vl:free`. Empty value turns them off. |
 | `ADMIN_IDS` | no | Comma-separated Telegram user IDs of the bot's owners. They can use admin commands in private chat and see the full `/status`. In groups, chat admins are checked through Telegram. |
 | `CF_ACCOUNT_ID` | for `/draw` | Cloudflare account ID |
 | `CF_API_TOKEN` | for `/draw` | Cloudflare API token with Workers AI permissions |
@@ -110,15 +116,30 @@ The free allocation is 10,000 Neurons per day, roughly 170 images at default set
 
 Every AI request (replies, `/tldr`, `/portrait`, `/draw` prompt translation) goes through one function that tries the providers in order:
 
-1. **Groq**, model `qwen/qwen3.8-27b`.
-2. **OpenRouter**, `OPENROUTER_MODEL`.
-3. **OpenRouter**, `OPENROUTER_FALLBACK_MODEL`.
+1. **Groq**, model `qwen/qwen3.8-27b` (main model, also reads images).
+2. **Groq**, `openai/gpt-oss-120b` and 3. **Groq**, `openai/gpt-oss-20b` (same key, but Groq counts limits per model, so each has its own daily quota; text only). Change them with `GROQ_EXTRA_MODELS`.
+4. **OpenRouter**, `OPENROUTER_MODEL`, then `OPENROUTER_FALLBACK_MODEL`, then `OPENROUTER_FALLBACK_MODEL_2`.
+5. **OpenRouter**, built-in free extras `OPENROUTER_EXTRA_MODELS` (default `nvidia/nemotron-3-ultra-550b-a55b:free`, `google/gemma-4-26b-a4b-it:free`). Your models from `.env` always come first.
+6. **OpenRouter**, `VISION_MODEL`, then `VISION_EXTRA_MODELS` (default `nvidia/nemotron-3.5-super-vl:free`). Only for requests with images.
 
-When Groq answers with a rate limit, a server error, a connection error, or an authorization or model-not-found error (401, 403, 404, 408), the bot moves on to the next provider and does not touch Groq again until the pause suggested by Groq's response headers is over (5 minutes if there is no hint, 1 hour for a daily limit). Then the next request probes Groq again and the bot returns to it automatically. Each OpenRouter model has its own pause and gets up to 3 attempts. Other errors (for example a 400 for a bad request) are not retried on another provider, so real bugs do not stay hidden.
+When a Groq model answers with a rate limit, a server error, a connection error, or an authorization or model-not-found error (401, 403, 404, 408), the bot moves on to the next provider and does not touch that model again until the pause suggested by Groq's response headers is over (5 minutes if there is no hint, 1 hour for a daily limit). Then the next request probes it again and the bot returns to the first available model automatically. Each OpenRouter model has its own pause. Text requests get up to 3 application-level attempts. Image requests use one attempt per model, disable SDK retries, and have a 45-second timeout per model. A model that does not exist (404) is skipped for 30 minutes. A bad request (for example a 400) to the main Groq model is shown as an error and not retried elsewhere, so real bugs do not stay hidden. Requests with images only use models that accept images. Their order is Groq, dedicated models from VISION_MODEL and VISION_EXTRA_MODELS, then other vision-capable OpenRouter models. An empty final answer triggers fallback; image requests allow at least 4096 output tokens, including reasoning.
 
 If every provider is limited, users get "Лимиты всех AI-провайдеров исчерпаны". Spontaneous replies and answers to other bots stay silent on errors.
 
 Use `/status` (see Admin commands) to see which provider is active, which ones are paused, how many requests each served and what the last error was.
+
+## Automatic channel comments
+
+1. In the Telegram channel settings, link a discussion group under **Discussion**.
+2. Add this bot to that discussion group and make it an administrator. The bot does not need to publish messages in the channel itself.
+3. Restart the bot after installing this version. A group administrator can enable the feature with `/autocomment on` inside the discussion group.
+4. Publish a new post in the linked channel. The bot replies to its automatic forward in the discussion group, so the reply appears in the post's comments.
+
+`/autocomment` shows the setting; `/autocomment off` disables it. It is off by default and uses the group's current personality and answer length. It only handles automatic forwards from the configured linked channel, not manual forwards or ordinary reader comments. It does not backfill old posts.
+
+Text, captions and polls are used as context. Photos are analyzed using the existing vision providers; albums receive one comment based on the collected captions and one available image. Video/audio contents are not transcribed or analyzed; for posts without accessible text or an image the bot gives a general reaction. Model or delivery failures are logged and may leave a post without a comment; there is no automatic retry queue. Each comment consumes AI quota.
+
+Settings and the most recent 500 completed post/album identifiers are saved in `data/state.json` to suppress duplicate deliveries across restarts. A crash between sending a comment and saving state can still cause a duplicate. Albums are collected for 1.5 seconds; an in-progress album can be interrupted by a restart.
 
 ## Running
 
@@ -257,6 +278,7 @@ The user can be given as `@username`, a first name, or a numeric ID (the user mu
 | `/tldr` | 1 per 2 minutes per chat |
 | `/roll`, `/8ball`, `/choose` | 1 per 2 seconds per user, extra calls are ignored |
 | `/portrait` | 1 per 10 minutes |
+| Image replies | 1 per 8 seconds per user, images up to 3 MB |
 | Answers to other bots | 3 in a row until a human writes, 10 s per bot, 10 per 10 minutes per chat |
 
 Spontaneous replies are not affected by these cooldowns, they have their own random pause.
@@ -293,7 +315,7 @@ The bot-to-bot chain counters and the AI provider pauses are not saved either an
 - **Add a meme template.** Add an entry to `MEME_TEMPLATES` with the imgflip template ID, a title and optionally the number of text boxes.
 - **Change global behavior.** Edit `BASE_SYSTEM_PROMPT`. It applies to every personality.
 - **Change the bot's name.** Edit `BOT_NAME`, `BOT_NAME_REGEX` (what counts as addressing the bot) and `BOT_IDENTITY_PROMPT` (what the model is told about its name) next to each other near the top of the prompt section.
-- **Change AI models.** The list is `AI_PROVIDERS` at the top of `index.js`. Groq's model is the `MODEL` constant, the OpenRouter ones come from `.env`.
+- **Change AI models.** The list is `AI_PROVIDERS` at the top of `index.js`, tried in that order. Groq's main model is the `MODEL` constant, the extra Groq models come from `GROQ_EXTRA_MODELS` and the OpenRouter ones from `.env`.
 - **Change limits.** All limits are constants near the top of the relevant sections of `index.js`:
   - Memory and replies: `MEMORY_SIZE`, `MAX_ANSWER_LENGTH`, `CHAT_FEED_LIMIT`, `CHAT_CONTEXT_MESSAGES`
   - Spontaneous replies: `SPONTANEOUS_MIN_DELAY`, `SPONTANEOUS_MAX_DELAY`, `SPONTANEOUS_CHANCE` (the default, per-chat value is set with `/spont`)
@@ -303,12 +325,13 @@ The bot-to-bot chain counters and the AI provider pauses are not saved either an
   - Economy: `DRAW_COST`, `DAILY_BASE`, `DAILY_STREAK_BONUS`, `DAILY_STREAK_BONUS_CAP`, `GIVE_DAILY_LIMIT`, `GIVE_COOLDOWN`
   - Summary: `TLDR_COOLDOWN`, `TLDR_DEFAULT_MESSAGES`, `TLDR_MIN_MESSAGES`
   - Saving: `REPUTATION_SAVE_DELAY`, `STATE_SAVE_DELAY`
+- **Image recognition.** `VISION_MAX_BYTES`, `VISION_COOLDOWN` and `VISION_MODEL_PATTERN` (which OpenRouter model ids are treated as vision-capable) are in the image recognition section of `index.js`.
 - **Tune search routing.** `COMPLEX_QUERY_PATTERN` and `isComplexQuery` decide which `/search` queries go to Tavily first.
 
 ## Troubleshooting
 
 - **The bot ignores trigger words and never jumps in on its own.** Privacy mode is still on. Follow the steps in "Telegram setup" and re-add the bot to the group.
-- **"Лимиты всех AI-провайдеров исчерпаны".** Groq and both OpenRouter models are limited at the same time. Wait a minute and check `/status` to see the pauses. A single limited provider is handled silently by the fallback.
+- **"Лимиты всех AI-провайдеров исчерпаны".** All Groq and OpenRouter models are limited at the same time. Wait a minute and check `/status` to see the pauses. A single limited provider is handled silently by the fallback.
 - **The bot ignores another bot.** Check that Bot-to-Bot Communication Mode is enabled in @BotFather, that the other bot mentions your bot, replies to its message or says its name, that `/botchat` is not off, and that the chain limit was not reached (a human message resets it). The console prints the reason each time the bot declines to answer a bot.
 - **The bot does not react to its name.** The full name «Жопик Попик» is needed. The single words «Жопик» or «Попик» do not count.
 - **`/draw` says the daily limit is reached.** Cloudflare's free allocation resets at 00:00 UTC. The REP is refunded.
