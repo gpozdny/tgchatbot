@@ -8,7 +8,7 @@ The bot's language is Russian. It supports photos and stickers, natural-language
 
 - **Its own name.** The bot knows it is called «Жопик Попик» in every personality. Saying the name in a group (in any case, in common grammatical forms, with punctuation or hyphens between the words) counts as addressing the bot, so it replies without a mention or a reply.
 - **AI fallback.** Text requests try Groq first, then configurable OpenRouter models. Images use a separate order that prioritizes dedicated vision models after Groq. Each model has its own cooldown after rate limits or availability errors.
-- **18 personalities.** Switch with a command, for example `/gopnik`, `/toxic`, `/nietzsche`. Full list with descriptions: `/characters`.
+- **19 personalities.** Switch with a command, for example `/gopnik`, `/toxic`, `/nietzsche`. Full list with descriptions: `/characters`.
 - **Conversation memory.** Remembers the last 8 exchanges per chat and keeps them across restarts. In groups every message is stored with its author's name, so the bot knows who said what. Switching personality clears the memory.
 - **Group behavior.** In groups the bot answers when mentioned (`@botname`), when someone replies to its message, or when its name is said. In private chats it answers everything.
 - **Talking to other bots.** The bot can answer other bots that address it (Telegram's Bot-to-Bot Communication Mode), with loop protection. Details below.
@@ -228,10 +228,14 @@ Recognition needs an AI request and can fail or add latency. The underlying comm
 
 ### Personalities
 
-`/default`, `/detective`, `/hacker`, `/gopnik`, `/toxic`, `/scientist`, `/anime`, `/dostoevsky`, `/lenin`, `/putin`, `/nietzsche`, `/sartre`, `/camus`, `/trump`, `/kafka`, `/chekhov`, `/satan`, `/god`
+`/default`, `/detective`, `/hacker`, `/therapist`, `/gopnik`, `/toxic`, `/scientist`, `/anime`, `/dostoevsky`, `/lenin`, `/putin`, `/nietzsche`, `/sartre`, `/camus`, `/trump`, `/kafka`, `/chekhov`, `/satan`, `/god`
 
 - **`/detective` — Детектив.** Observant, analytical and quietly witty, with a noir atmosphere. Notices details and contradictions, turns everyday situations into small investigations, and distinguishes deductions from guesses.
 - **`/hacker` — Киберпанк-хакер.** Dark neon atmosphere, digital-underground metaphors, dry humor and a human side. Explains technical topics clearly without pretending to access devices or systems.
+
+- **`/therapist` — Психотерапевт.** A calm, non-judgmental psychological-support mode. Uses collaborative questions, psychoeducation and simple self-help practices informed by CBT, behavioural activation, problem-solving and stress-management skills. It asks before suggesting exercises, respects the user's preferences, and avoids diagnosing people from posts or images. The bot is not a clinician, does not provide a clinical assessment or treatment, and does not prescribe or change medication. These are prompt instructions, not a clinically validated intervention or a guarantee of the model's behaviour.
+
+The support-mode design draws on [NICE guidance on depression in adults](https://www.nice.org.uk/guidance/ng222/chapter/recommendations) and [WHO's Doing What Matters in Times of Stress](https://www.who.int/publications/i/item/9789240003927). These sources do not endorse this bot. The mode encourages appropriate professional support for persistent difficulties and urgent human help when there is immediate danger. It does not promise medical confidentiality: group replies are public to the group and conversations can be persisted in `data/state.json`. The usual chat character limit still applies. Switching to this mode uses the same permissions and conversation-memory reset as other personality changes.
 
 The default personality is `default`: Жопик Попик as a witty, intelligent and warm conversationalist, with self-irony, curiosity, tact and a willingness to disagree politely. It jokes when appropriate, avoids profanity by default, admits uncertainty, and takes a serious, supportive tone when someone is struggling. Use `/default` to return to it. Existing saved choices for available characters are preserved; new chats and removed or unknown saved characters use the default. Returning from a removed character keeps the existing conversation history. Some other characters are satirical role-play and do not represent real statements.
 
