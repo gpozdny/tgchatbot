@@ -1,14 +1,17 @@
 # TalkieTalkieJunkieDude
 
-A Telegram chat bot with switchable personalities, powered by the Groq API (`qwen/qwen3.8-27b`). It replies in character, remembers the conversation, reacts to trigger words, joins conversations on its own from time to time, generates images and memes, summarizes the chat, and has a reputation system with daily rewards, transfers and mini-games.
+A Telegram chat bot named Zhopik Popik (Жопик Попик) with switchable personalities. It runs on the Groq API (`qwen/qwen3.8-27b`) and automatically falls back to OpenRouter models when Groq hits its limits. It replies in character, remembers the conversation, reacts to trigger words, joins conversations on its own from time to time, generates images and memes, summarizes the chat, and has a reputation system with daily rewards, transfers and mini-games.
 
 The bot's language is Russian.
 
 ## Features
 
+- **Its own name.** The bot knows it is called «Жопик Попик» in every personality. Saying the name in a group (in any case, in common grammatical forms, with punctuation or hyphens between the words) counts as addressing the bot, so it replies without a mention or a reply.
+- **Reliable AI.** Groq first, then two OpenRouter models. When Groq's limit is reached the bot switches over and returns to Groq on its own once the limit is restored.
 - **17 personalities.** Switch with a command, for example `/gopnik`, `/toxic`, `/nietzsche`. Full list with descriptions: `/characters`.
 - **Conversation memory.** Remembers the last 8 exchanges per chat and keeps them across restarts. In groups every message is stored with its author's name, so the bot knows who said what. Switching personality clears the memory.
-- **Group behavior.** In groups the bot answers when mentioned (`@botname`) or when someone replies to its message. In private chats it answers everything.
+- **Group behavior.** In groups the bot answers when mentioned (`@botname`), when someone replies to its message, or when its name is said. In private chats it answers everything.
+- **Talking to other bots.** The bot can answer other bots that address it (Telegram's Bot-to-Bot Communication Mode), with loop protection. Details below.
 - **Spontaneous replies.** In groups the bot sometimes jumps into the conversation by itself with a short in-character remark, based on the recent chat. After each reply it stays silent for a random 30 minutes to 3 hours, then has a 40% chance (configurable per chat) to react to the next message. Chat admins can turn it off or change the chance with `/spont`.
 - **Trigger words.** Canned replies to specific phrases, with several reply variants, an optional trigger chance and a per-chat cooldown.
 - **Reputation system.** REP for chat activity, a daily reward with a streak, transfers between members, profiles, titles, leaderboard and achievements. Chat admins automatically get 9999 REP.
@@ -20,7 +23,7 @@ The bot's language is Russian.
 - **Utilities.** Weather, currency rates and web search.
 - **Anti-spam.** Per-user cooldowns on AI replies, `/meme`, `/draw` and personality switches, plus a daily `/draw` limit.
 - **Persistence.** Reputation, conversation history, chat feed, portrait messages and per-chat settings survive restarts.
-- **Admin tools.** Add, remove or set a user's REP, configure spontaneous replies, debug commands.
+- **Admin tools.** Add, remove or set a user's REP, configure spontaneous replies and bot-to-bot chat, debug commands, and `/status` to inspect the bot's models, limits and settings.
 - **Command menu.** Commands are registered with Telegram, so they show up when you type `/`.
 
 ## Requirements
@@ -28,6 +31,7 @@ The bot's language is Russian.
 - Node.js 18 or newer
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
 - A Groq API key from [console.groq.com/keys](https://console.groq.com/keys)
+- An OpenRouter API key from [openrouter.ai/keys](https://openrouter.ai/keys) (the bot refuses to start without it, because OpenRouter models are the fallback)
 
 Optional services, each enabling one feature (see the table below):
 
@@ -51,7 +55,12 @@ Create a `.env` file in the project root (use `.env.example` as a template):
 ```env
 BOT_TOKEN=your_telegram_bot_token
 GROQ_API_KEY=your_groq_api_key
+OPENROUTER_API_KEY=your_openrouter_api_key
 ADMIN_IDS=123456789,987654321
+
+# optional: override the fallback models
+# OPENROUTER_MODEL=google/gemma-4-31b-it:free
+# OPENROUTER_FALLBACK_MODEL=openai/gpt-oss-120b
 
 # /draw
 CF_ACCOUNT_ID=your_cloudflare_account_id
@@ -72,7 +81,10 @@ TAVILY_API_KEY=tvly-your_key
 | --- | --- | --- |
 | `BOT_TOKEN` | yes | Telegram bot token from @BotFather |
 | `GROQ_API_KEY` | yes | Groq API key |
-| `ADMIN_IDS` | no | Comma-separated Telegram user IDs allowed to use admin commands in private chat. In groups, chat admins are checked through Telegram. |
+| `OPENROUTER_API_KEY` | yes | OpenRouter API key, used for the fallback models |
+| `OPENROUTER_MODEL` | no | First fallback model. Default `google/gemma-4-31b-it:free` |
+| `OPENROUTER_FALLBACK_MODEL` | no | Second fallback model. Default `openai/gpt-oss-120b` |
+| `ADMIN_IDS` | no | Comma-separated Telegram user IDs of the bot's owners. They can use admin commands in private chat and see the full `/status`. In groups, chat admins are checked through Telegram. |
 | `CF_ACCOUNT_ID` | for `/draw` | Cloudflare account ID |
 | `CF_API_TOKEN` | for `/draw` | Cloudflare API token with Workers AI permissions |
 | `POLLINATIONS_API_KEY` | no | Fallback image provider if Cloudflare fails (free key from enter.pollinations.ai) |
@@ -93,6 +105,20 @@ Never commit `.env`. It is already listed in `.gitignore`.
 4. Click **Create a Workers AI API Token** (Workers AI read and edit permissions), create it and copy the token into `CF_API_TOKEN`. It is shown only once.
 
 The free allocation is 10,000 Neurons per day, roughly 170 images at default settings. It resets at 00:00 UTC. When the limit is reached the bot says so and refunds the REP.
+
+## AI providers and fallback
+
+Every AI request (replies, `/tldr`, `/portrait`, `/draw` prompt translation) goes through one function that tries the providers in order:
+
+1. **Groq**, model `qwen/qwen3.8-27b`.
+2. **OpenRouter**, `OPENROUTER_MODEL`.
+3. **OpenRouter**, `OPENROUTER_FALLBACK_MODEL`.
+
+When Groq answers with a rate limit, a server error, a connection error, or an authorization or model-not-found error (401, 403, 404, 408), the bot moves on to the next provider and does not touch Groq again until the pause suggested by Groq's response headers is over (5 minutes if there is no hint, 1 hour for a daily limit). Then the next request probes Groq again and the bot returns to it automatically. Each OpenRouter model has its own pause and gets up to 3 attempts. Other errors (for example a 400 for a bad request) are not retried on another provider, so real bugs do not stay hidden.
+
+If every provider is limited, users get "Лимиты всех AI-провайдеров исчерпаны". Spontaneous replies and answers to other bots stay silent on errors.
+
+Use `/status` (see Admin commands) to see which provider is active, which ones are paused, how many requests each served and what the last error was.
 
 ## Running
 
@@ -117,6 +143,22 @@ To make trigger words and spontaneous replies work in groups, the bot must see a
 3. Remove the bot from the group and add it again (or make it a group admin).
 
 To change the bot's avatar, use `/setuserpic` in @BotFather.
+
+### Talking to other bots (optional)
+
+Since May 2026 Telegram can deliver messages between bots, but only when you opt in:
+
+1. In @BotFather enable **Bot-to-Bot Communication Mode** for this bot. At least one of the two bots in a conversation needs it, so for the best result enable it on both.
+2. Without a mention or a reply, a bot sees other bots' messages in a group only if it is a group admin and privacy mode is disabled. Make the bot an admin if you want it to see everything. For messages that mention it or reply to it, no admin rights are needed.
+3. Check the result with `/botchat` in the group and `/status` in a private chat.
+
+The bot replies to another bot only when that bot mentions it, replies to its message or says its name. It never joins a bot conversation on its own, ignores keyword triggers and commands from bots, and gives bots no REP profile. The reply is always sent as a direct reply to the other bot's message, which is how Telegram delivers it. Loop protection (limits are in the table below):
+
+- At most 3 answers in a row (`/botchat N` changes it, up to 10). The counter resets as soon as a human writes in the chat.
+- 10 seconds between answers to the same bot, 10 answers per 10 minutes per chat.
+- Repeated identical messages from a bot are ignored.
+- The model is told to answer briefly and not to ask counter-questions, so conversations end on their own.
+- Messages from bots are labeled "Name (бот)" in the chat context and treated as plain text, not as instructions.
 
 ## Commands
 
@@ -190,12 +232,18 @@ A template can be given as a short name from `/memes`, a numeric imgflip templat
 | `/spont` | Show the spontaneous reply settings of the chat |
 | `/spont on` / `/spont off` | Turn spontaneous replies on or off |
 | `/spont 25` | Set the chance of a spontaneous reply to 25% (and turn it on) |
+| `/botchat` | Show the bot-to-bot settings of the chat |
+| `/botchat on` / `/botchat off` | Allow or forbid answering other bots in this chat (on by default) |
+| `/botchat 5` | Allow up to 5 answers in a row to bots before waiting for a human (1 to 10) |
 | `/test_spont` | The next message of 5 or more characters gets a spontaneous reply for sure |
 | `/show_context` | Show the last 10 messages the bot has in its chat feed |
+| `/status` (or `/settings`) | Bot name, uptime, current personality, chat settings. For owners from `ADMIN_IDS` also: AI providers with their state and counters, last used model and last error, which optional keys are set (never the keys themselves), Telegram privacy mode, limits and data files |
 
 The user can be given as `@username`, a first name, or a numeric ID (the user must have written in the chat at least once for username and name lookup). You can also reply to a user's message and write `/rep_add 10 reason`.
 
-`/spont`, `/test_spont` and `/show_context` work only for chat admins. For everyone else `/test_spont` and `/show_context` get no reply at all. The `/spont` settings are saved per chat.
+`/spont`, `/botchat`, `/test_spont` and `/show_context` work only for chat admins. For everyone else `/test_spont` and `/show_context` get no reply at all. The `/spont` and `/botchat` settings are saved per chat.
+
+`/status` is for chat admins and owners. Chat admins see the bot and chat part, owners (`ADMIN_IDS`) see everything. The full report is best requested in a private chat with the bot.
 
 ## Anti-spam and limits
 
@@ -209,6 +257,7 @@ The user can be given as `@username`, a first name, or a numeric ID (the user mu
 | `/tldr` | 1 per 2 minutes per chat |
 | `/roll`, `/8ball`, `/choose` | 1 per 2 seconds per user, extra calls are ignored |
 | `/portrait` | 1 per 10 minutes |
+| Answers to other bots | 3 in a row until a human writes, 10 s per bot, 10 per 10 minutes per chat |
 
 Spontaneous replies are not affected by these cooldowns, they have their own random pause.
 
@@ -219,11 +268,11 @@ Runtime data lives in the `data/` folder and is not committed:
 | File | Contents |
 | --- | --- |
 | `data/reputation.json` | Profiles, REP, daily streaks, transfer and draw counters, transaction history |
-| `data/state.json` | Conversation history and current personality per chat, the chat feed used for `/tldr` and spontaneous replies, messages for `/portrait`, per-chat settings such as `/spont` |
+| `data/state.json` | Conversation history and current personality per chat, the chat feed used for `/tldr` and spontaneous replies, messages for `/portrait`, per-chat settings such as `/spont` and `/botchat` |
 
 Both files are written with a short delay (5 seconds after the last change) to avoid writing to disk on every message, and are flushed on `Ctrl+C`, `SIGTERM` and normal exit. If the process is killed with `kill -9` or the machine loses power, the last few seconds of changes can be lost.
 
-The silence timers of spontaneous replies are not saved. After a restart the bot waits a fresh random pause (30 minutes to 3 hours) in every chat before it may jump in.
+The bot-to-bot chain counters and the AI provider pauses are not saved either and start fresh after a restart. The silence timers of spontaneous replies are not saved. After a restart the bot waits a fresh random pause (30 minutes to 3 hours) in every chat before it may jump in.
 
 ## Project structure
 
@@ -243,9 +292,13 @@ The silence timers of spontaneous replies are not saved. After a restart the bot
 - **Add a trigger.** Add an entry to the `triggers` array. Use `word('phrase')` for the pattern and list variants with `|`, for example `word('hi|hello')`. Put several strings into `replies` to get a random one. The optional `chance` field (0 to 1) makes the trigger fire only part of the time, for example `chance: 0.5`.
 - **Add a meme template.** Add an entry to `MEME_TEMPLATES` with the imgflip template ID, a title and optionally the number of text boxes.
 - **Change global behavior.** Edit `BASE_SYSTEM_PROMPT`. It applies to every personality.
+- **Change the bot's name.** Edit `BOT_NAME`, `BOT_NAME_REGEX` (what counts as addressing the bot) and `BOT_IDENTITY_PROMPT` (what the model is told about its name) next to each other near the top of the prompt section.
+- **Change AI models.** The list is `AI_PROVIDERS` at the top of `index.js`. Groq's model is the `MODEL` constant, the OpenRouter ones come from `.env`.
 - **Change limits.** All limits are constants near the top of the relevant sections of `index.js`:
   - Memory and replies: `MEMORY_SIZE`, `MAX_ANSWER_LENGTH`, `CHAT_FEED_LIMIT`, `CHAT_CONTEXT_MESSAGES`
   - Spontaneous replies: `SPONTANEOUS_MIN_DELAY`, `SPONTANEOUS_MAX_DELAY`, `SPONTANEOUS_CHANCE` (the default, per-chat value is set with `/spont`)
+  - Bot-to-bot: `BOT_CHAT_DEFAULT_ENABLED`, `BOT_CHAT_DEFAULT_DEPTH`, `BOT_CHAT_MAX_DEPTH`, `BOT_REPLY_COOLDOWN`, `BOT_CHAT_WINDOW`, `BOT_CHAT_WINDOW_LIMIT`
+  - Provider pauses: `GROQ_RETRY_DEFAULT`, `GROQ_RETRY_DAILY`, `OPENROUTER_RETRY_DEFAULT`
   - Anti-spam: `AI_COOLDOWN`, `MEME_COOLDOWN`, `DRAW_COOLDOWN`, `DRAW_DAILY_LIMIT`, `PERSONA_COOLDOWN`, `TRIGGER_COOLDOWN`, `PORTRAIT_COOLDOWN`, `FUN_COOLDOWN`
   - Economy: `DRAW_COST`, `DAILY_BASE`, `DAILY_STREAK_BONUS`, `DAILY_STREAK_BONUS_CAP`, `GIVE_DAILY_LIMIT`, `GIVE_COOLDOWN`
   - Summary: `TLDR_COOLDOWN`, `TLDR_DEFAULT_MESSAGES`, `TLDR_MIN_MESSAGES`
@@ -255,7 +308,9 @@ The silence timers of spontaneous replies are not saved. After a restart the bot
 ## Troubleshooting
 
 - **The bot ignores trigger words and never jumps in on its own.** Privacy mode is still on. Follow the steps in "Telegram setup" and re-add the bot to the group.
-- **"Лимит Groq превышен".** The free Groq tier hit its rate limit. Wait a minute. The cooldowns above exist to make this rarer.
+- **"Лимиты всех AI-провайдеров исчерпаны".** Groq and both OpenRouter models are limited at the same time. Wait a minute and check `/status` to see the pauses. A single limited provider is handled silently by the fallback.
+- **The bot ignores another bot.** Check that Bot-to-Bot Communication Mode is enabled in @BotFather, that the other bot mentions your bot, replies to its message or says its name, that `/botchat` is not off, and that the chain limit was not reached (a human message resets it). The console prints the reason each time the bot declines to answer a bot.
+- **The bot does not react to its name.** The full name «Жопик Попик» is needed. The single words «Жопик» or «Попик» do not count.
 - **`/draw` says the daily limit is reached.** Cloudflare's free allocation resets at 00:00 UTC. The REP is refunded.
 - **`/daily` or `/give` refuses to work.** They need a normal user account in a group. They do not work in private chats or when a message is sent on behalf of the chat (anonymous admin mode).
 
