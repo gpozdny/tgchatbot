@@ -8,7 +8,7 @@ The bot's language is Russian. It supports photos and stickers, natural-language
 
 - **Its own name.** The bot knows it is called «Жопик Попик» in every personality. Saying the name in a group (in any case, in common grammatical forms, with punctuation or hyphens between the words) counts as addressing the bot, so it replies without a mention or a reply.
 - **AI fallback.** Text requests try Groq first, then configurable OpenRouter models. Images use a separate order that prioritizes dedicated vision models after Groq. Each model has its own cooldown after rate limits or availability errors.
-- **17 personalities.** Switch with a command, for example `/gopnik`, `/toxic`, `/nietzsche`. Full list with descriptions: `/characters`.
+- **18 personalities.** Switch with a command, for example `/gopnik`, `/toxic`, `/nietzsche`. Full list with descriptions: `/characters`.
 - **Conversation memory.** Remembers the last 8 exchanges per chat and keeps them across restarts. In groups every message is stored with its author's name, so the bot knows who said what. Switching personality clears the memory.
 - **Group behavior.** In groups the bot answers when mentioned (`@botname`), when someone replies to its message, or when its name is said. In private chats it answers everything.
 - **Talking to other bots.** The bot can answer other bots that address it (Telegram's Bot-to-Bot Communication Mode), with loop protection. Details below.
@@ -211,6 +211,7 @@ The bot replies to another bot only when that bot mentions it, replies to its me
 | `/start` | Greeting and main commands |
 | `/help` | List of all commands |
 | `/characters` | Personalities with short descriptions |
+| `/default` | Return to the default personality: witty, thoughtful, tactful and supportive |
 
 ### Commands without a slash
 
@@ -227,9 +228,9 @@ Recognition needs an AI request and can fail or add latency. The underlying comm
 
 ### Personalities
 
-`/gopnik`, `/toxic`, `/scientist`, `/narkoman`, `/anime`, `/femboy`, `/dostoevsky`, `/lenin`, `/putin`, `/nietzsche`, `/sartre`, `/camus`, `/trump`, `/kafka`, `/chekhov`, `/satan`, `/god`
+`/default`, `/gopnik`, `/toxic`, `/scientist`, `/narkoman`, `/anime`, `/femboy`, `/dostoevsky`, `/lenin`, `/putin`, `/nietzsche`, `/sartre`, `/camus`, `/trump`, `/kafka`, `/chekhov`, `/satan`, `/god`
 
-The default personality is `gopnik`. Some characters are satirical role-play and do not represent real statements.
+The default personality is `default`: Жопик Попик as a witty, intelligent and warm conversationalist, with self-irony, curiosity, tact and a willingness to disagree politely. It jokes when appropriate, avoids profanity by default, admits uncertainty, and takes a serious, supportive tone when someone is struggling. Use `/default` to return to it. Existing saved character choices are preserved; new chats and missing-character fallbacks use the new default. Some other characters are satirical role-play and do not represent real statements.
 
 Switching a personality wipes the chat's memory, so in groups non-admins can do it once per 2 minutes. Admins and private chats have no limit.
 
