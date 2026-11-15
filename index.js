@@ -1721,26 +1721,35 @@ bot.command('weather', async (ctx) => {
 // CURRENCY RATES (Курсы валют)
 // ==================================================
 
-// Цена BTC в долларах. CoinGecko без ключа, запасной вариант: Binance.
-async function getBtcUsd() {
+// Цена BTC в долларах и изменение за 24 часа в процентах.
+// CoinGecko без ключа, запасной вариант: Binance.
+async function getBtcInfo() {
   try {
     const response = await axios.get('https://api.coingecko.com/api/v3/simple/price', {
-      params: { ids: 'bitcoin', vs_currencies: 'usd' },
+      params: { ids: 'bitcoin', vs_currencies: 'usd', include_24hr_change: 'true' },
       timeout: 10000
     });
     const price = Number(response.data?.bitcoin?.usd);
-    if (price > 0) return price;
+    const change = Number(response.data?.bitcoin?.usd_24h_change);
+
+    if (price > 0) {
+      return { price, change: Number.isFinite(change) ? change : null };
+    }
   } catch (error) {
     console.error('CoinGecko error:', describeHttpError(error));
   }
 
   try {
-    const response = await axios.get('https://api.binance.com/api/v3/ticker/price', {
+    const response = await axios.get('https://api.binance.com/api/v3/ticker/24hr', {
       params: { symbol: 'BTCUSDT' },
       timeout: 10000
     });
-    const price = Number(response.data?.price);
-    if (price > 0) return price;
+    const price = Number(response.data?.lastPrice);
+    const change = Number(response.data?.priceChangePercent);
+
+    if (price > 0) {
+      return { price, change: Number.isFinite(change) ? change : null };
+    }
   } catch (error) {
     console.error('Binance error:', describeHttpError(error));
   }
@@ -1748,7 +1757,12 @@ async function getBtcUsd() {
   return null;
 }
 
-bot.command('rate', async (ctx) => {
+// 98765.4 -> "98 765"
+function formatWithSpaces(number) {
+  return Math.round(number).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
+
+bot.command(['rate', 'rates'], async (ctx) => {
   try {
     const response = await axios.get('https://open.er-api.com/v6/latest/RUB', {
       timeout: 15000
@@ -1760,18 +1774,38 @@ bot.command('rate', async (ctx) => {
     }
 
     // API отдаёт "сколько единиц валюты за 1 RUB", поэтому переворачиваем
-    const toRub = (code) => (1 / data.rates[code]).toFixed(2);
+    const toRub = (code) => {
+      const rate = Number(data.rates?.[code]);
+      return rate > 0 ? (1 / rate).toFixed(2) : 'н/д';
+    };
 
-    const btc = await getBtcUsd();
-    const btcText = btc
-      ? Math.round(btc).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
-      : 'н/д';
+    const btc = await getBtcInfo();
+
+    let btcLine = `₿ <b>BTC</b> = ${btc ? formatWithSpaces(btc.price) : 'н/д'} USD`;
+
+    if (btc && btc.change !== null) {
+      const sign = btc.change >= 0 ? '+' : '−';
+      const icon = btc.change >= 0 ? '📈' : '📉';
+      btcLine += `  <i>${icon} ${sign}${Math.abs(btc.change).toFixed(1)}% за 24 ч</i>`;
+    }
+
+    const updatedAt = new Date().toLocaleString('ru-RU', {
+      timeZone: 'Europe/Moscow',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
 
     await ctx.reply(
-      `USD = ${toRub('USD')} RUB\n` +
-      `EUR = ${toRub('EUR')} RUB\n` +
-      `CNY = ${toRub('CNY')} RUB\n` +
-      `BTC = ${btcText} USD`
+      '💱 <b>Курсы валют</b>\n\n' +
+      `🇺🇸 <b>USD</b> = ${toRub('USD')} RUB\n` +
+      `🇪🇺 <b>EUR</b> = ${toRub('EUR')} RUB\n` +
+      `🇨🇳 <b>CNY</b> = ${toRub('CNY')} RUB\n` +
+      `${btcLine}\n\n` +
+      `🕒 <i>${updatedAt} МСК</i>`,
+      { parse_mode: 'HTML' }
     );
   } catch (error) {
     console.error('Currency error:', describeHttpError(error));
