@@ -91,6 +91,7 @@ TAVILY_API_KEY=tvly-your_key
 | `VISION_MODEL` | no | OpenRouter model used only for image requests, as the last fallback. It must accept images. |
 | `VISION_EXTRA_MODELS` | no | Comma-separated extra image-only models tried after `VISION_MODEL`. Default `nvidia/nemotron-3.5-super-vl:free`. Empty value turns them off. |
 | `ADMIN_IDS` | no | Comma-separated Telegram user IDs of the bot's owners. They can use admin commands in private chat and see the full `/status`. In groups, chat admins are checked through Telegram. |
+| `STATUS_SENDER_CHAT_IDS` | no | Comma-separated channel/group IDs allowed to request the full /status when sending as that channel/group. Does not grant other owner privileges. Empty by default. |
 | `CF_ACCOUNT_ID` | for `/draw` | Cloudflare account ID |
 | `CF_API_TOKEN` | for `/draw` | Cloudflare API token with Workers AI permissions |
 | `POLLINATIONS_API_KEY` | no | Fallback image provider if Cloudflare fails (free key from enter.pollinations.ai) |
@@ -265,6 +266,7 @@ The user can be given as `@username`, a first name, or a numeric ID (the user mu
 `/spont`, `/botchat`, `/test_spont` and `/show_context` work only for chat admins. For everyone else `/test_spont` and `/show_context` get no reply at all. The `/spont` and `/botchat` settings are saved per chat.
 
 `/status` is for chat admins and owners. Chat admins see the bot and chat part, owners (`ADMIN_IDS`) see everything. The full report is best requested in a private chat with the bot.
+When you send `/status` as a channel or anonymous group admin, Telegram hides your user identity. To allow the full report for that sending identity, add its negative ID to `STATUS_SENDER_CHAT_IDS` in the hosting environment or `.env`, then restart the bot. The reduced status displays the sender chat ID and the exact setting to add. Multiple IDs can be separated with commas. This permission applies to everyone who can post as the listed identity; the report is visible to the group where it is requested. It reveals which API keys are configured, never their values. `ADMIN_IDS` continues to contain personal user IDs; do not add the shared GroupAnonymousBot user ID. Automatic channel forwards do not receive this permission.
 
 ## Anti-spam and limits
 

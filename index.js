@@ -2719,6 +2719,17 @@ function isOwner(ctx) {
     .includes(String(ctx.from.id));
 }
 
+// Grants access to the status report only, not other owner privileges.
+function canViewFullStatus(ctx) {
+  if (isOwner(ctx)) return true;
+  const senderChatId = ctx.message?.sender_chat?.id;
+  if (!Number.isSafeInteger(senderChatId) || senderChatId >= 0 ||
+      ctx.message?.is_automatic_forward) return false;
+
+  return envList('STATUS_SENDER_CHAT_IDS', '')
+    .includes(String(senderChatId));
+}
+
 function formatDuration(ms) {
   const total = Math.max(0, Math.round(ms / 1000));
   const days = Math.floor(total / 86400);
@@ -2760,10 +2771,10 @@ function describeAiProviders() {
 }
 
 bot.command(['status', 'settings'], async (ctx) => {
-  const owner = isOwner(ctx);
+  const fullStatus = canViewFullStatus(ctx);
   const isPrivate = ctx.chat.type === 'private';
 
-  if (!owner && (isPrivate || !(await isAdmin(ctx)))) {
+  if (!fullStatus && (isPrivate || !(await isAdmin(ctx)))) {
     return ctx.reply('Статус доступен только админам.');
   }
 
@@ -2813,8 +2824,8 @@ bot.command(['status', 'settings'], async (ctx) => {
     lines.push(`Участников в базе репутации: ${Object.keys(getGroupData(ctx.chat.id).users).length}`);
   }
 
-  // Остальное видит только владелец (ADMIN_IDS)
-  if (owner) {
+  // Full report: owner or explicitly trusted sender_chat identity
+  if (fullStatus) {
     lines.push('', '🧠 AI-модели (по порядку использования)');
     lines.push(describeAiProviders());
 
@@ -2867,7 +2878,15 @@ bot.command(['status', 'settings'], async (ctx) => {
     lines.push(`state.json: ${fileInfo(STATE_FILE)}`);
     lines.push(`Node ${process.version}, RAM ${Math.round(process.memoryUsage().rss / 1048576)} МБ`);
   } else {
-    lines.push('', 'Полный статус (модели, ключи, лимиты) виден владельцу бота из ADMIN_IDS.');
+    lines.push('', 'Полный статус доступен владельцу из ADMIN_IDS. Значения API-ключей не показываются.');
+    if (ctx.message?.sender_chat) {
+      const id = ctx.message.sender_chat.id;
+      lines.push(
+        `Ты пишешь от имени канала/чата (ID: ${id}), личность отправителя скрыта.`,
+        `Для полного статуса добавь в настройки хостинга: STATUS_SENDER_CHAT_IDS=${id}`,
+        'Это разрешит полный статус всем, кто может писать от имени этого канала/чата.'
+      );
+    }
   }
 
   return ctx.reply(lines.join('\n').slice(0, 4000));
