@@ -13,137 +13,294 @@ const axios = require('axios');
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const GROQ_API_KEY = process.env.GROQ_API_KEY;
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
-const MODEL = 'qwen/qwen3.8-27b'; // модель Groq (основной провайдер)
 
-if (!BOT_TOKEN || !GROQ_API_KEY) {
-  console.error('❌ Проверь BOT_TOKEN и GROQ_API_KEY в .env');
+const MODEL = 'qwen/qwen3.8-27b'; // основной провайдер
+const OPENROUTER_MODEL =
+  process.env.OPENROUTER_MODEL || 'google/gemma-4-31b-it:free';
+const OPENROUTER_FALLBACK_MODEL =
+  process.env.OPENROUTER_FALLBACK_MODEL || 'openai/gpt-oss-120b';
+
+if (!BOT_TOKEN || !GROQ_API_KEY || !OPENROUTER_API_KEY) {
+  console.error(
+    '❌ Проверь BOT_TOKEN, GROQ_API_KEY и OPENROUTER_API_KEY в .env'
+  );
   process.exit(1);
 }
 
 const bot = new Telegraf(BOT_TOKEN);
 
 // --------------------------------------------------
-// AI-ПРОВАЙДЕРЫ: Groq (основной) → OpenRouter Gemini (запасной)
+// AI-ПРОВАЙДЕРЫ: Groq → OpenRouter Gemma → OpenRouter GPT-OSS
 // --------------------------------------------------
-// Все запросы идут на Groq. При 429 (лимит) aiCompletion сам
-// переключается на OpenRouter, а спустя паузу пробует вернуть Groq.
-const OPENROUTER_MODEL =
-  process.env.OPENROUTER_MODEL || 'google/gemini-2.0-flash-exp:free';
-
 const AI_PROVIDERS = [
   {
     name: 'Groq',
     apiKey: GROQ_API_KEY,
     baseURL: 'https://api.groq.com/openai/v1',
-    model: MODEL,
-    supportsReasoning: true
+    model: MODEL
   },
   {
     name: 'OpenRouter',
     apiKey: OPENROUTER_API_KEY,
     baseURL: 'https://openrouter.ai/api/v1',
-    model: OPENROUTER_MODEL,
-    supportsReasoning: false
+    model: OPENROUTER_MODEL
+  },
+  {
+    name: 'OpenRouter',
+    apiKey: OPENROUTER_API_KEY,
+    baseURL: 'https://openrouter.ai/api/v1',
+    model: OPENROUTER_FALLBACK_MODEL
   }
-].filter((provider) => provider.apiKey);
-
-if (!AI_PROVIDERS.length) {
-  console.error('❌ Нет ни одного AI-провайдера: проверь API-ключи в .env');
-  process.exit(1);
-}
+];
 
 console.log(
   '✅ AI-провайдеры: ' +
-  AI_PROVIDERS.map((p) => `${p.name} (${p.model})`).join(' → ')
+  AI_PROVIDERS.map((provider) => `${provider.name} (${provider.model})`).join(' → ')
 );
 
-let aiProviderIndex = 0;
-let groqSkippedAt = null;
-const GROQ_RETRY_MINUTE = 5 * 60 * 1000; // минутные лимиты сбрасываются быстро
-const GROQ_RETRY_DAY = 60 * 60 * 1000;   // дневной лимит: проверяем Groq раз в час
-let groqRetryDelay = GROQ_RETRY_MINUTE;
+// Время, до которого не пытаемся использовать соответствующего провайдера.
+// После истечения паузы следующий запрос пользователя проверит Groq снова.
+let groqNextProbeAt = 0;
+const providerNextProbeAt = new Map();
+
+const GROQ_RETRY_DEFAULT = 5 * 60 * 1000;
+const GROQ_RETRY_DAILY = 60 * 60 * 1000;
+const OPENROUTER_RETRY_DEFAULT = 60 * 1000;
 
 const aiClients = new Map();
+
 function clientFor(provider) {
-  if (!aiClients.has(provider.name)) {
+  const clientKey = provider.name + ':' + provider.model;
+  if (!aiClients.has(clientKey)) {
     const config = {
       apiKey: provider.apiKey,
       baseURL: provider.baseURL
     };
+
     if (provider.name === 'OpenRouter') {
       config.defaultHeaders = {
         'HTTP-Referer': 'https://github.com/gpozdny/tgchatbot',
         'X-Title': 'TalkieTalkieJunkieDude Bot'
       };
     }
-    aiClients.set(provider.name, new OpenAI(config));
-  }
-  return aiClients.get(provider.name);
-}
 
-function currentAiProvider() {
-  return AI_PROVIDERS[aiProviderIndex];
-}
-
-// Лимит или сбой провайдера: стоит переключиться на следующий
-function shouldFallback(error) {
-  const status = error.status || error.response?.status;
-  if (status === 429 || status >= 500) return true;
-  return /rate limit|too many requests|quota|overloaded/i.test(String(error.message));
-}
-
-// Единая точка всех запросов к модели. Принимает тот же объект,
-// что и openai.chat.completions.create, но модель подставляет свою.
-async function aiCompletion(params) {
-  // Прошло достаточно времени с ухода с Groq — пробуем вернуться
-  if (
-    aiProviderIndex !== 0 &&
-    groqSkippedAt &&
-    Date.now() - groqSkippedAt > groqRetryDelay
-  ) {
-    console.log('🔄 Проверяю Groq: пробую вернуться');
-    aiProviderIndex = 0;
-    groqSkippedAt = null;
+    aiClients.set(provider.name + ':' + provider.model, new OpenAI(config));
   }
 
-  const { model, reasoning_effort, ...rest } = params;
-  let lastError;
+  return aiClients.get(clientKey);
+}
 
-  for (let attempt = 0; attempt < AI_PROVIDERS.length; attempt++) {
-    const provider = currentAiProvider();
-    const body = { ...rest, model: provider.model };
-    // reasoning_effort понимает только Groq (thinking-модель)
-    if (provider.supportsReasoning && reasoning_effort) {
-      body.reasoning_effort = reasoning_effort;
-    }
+function getAiErrorMessage(error) {
+  const body = error.response?.data || error.error || {};
+  const bodyMessage =
+    body?.error?.message ||
+    body?.message ||
+    body?.error ||
+    '';
 
+  if (typeof bodyMessage === 'string' && bodyMessage.trim()) {
+    return bodyMessage;
+  }
+
+  if (typeof bodyMessage === 'object') {
     try {
-      return await clientFor(provider).chat.completions.create(body);
-    } catch (error) {
-      lastError = error;
+      return JSON.stringify(bodyMessage);
+    } catch (_) {}
+  }
 
-      // Не лимит и не сбой провайдера — не скрываем ошибку
-      if (!shouldFallback(error)) throw error;
+  return String(error.message || 'Unknown AI provider error');
+}
 
-      console.error(
-        `⚠️ ${provider.name}: лимит/сбой (${String(error.message).slice(0, 150)})`
-      );
+function shouldFallback(error) {
+  const status = Number(error.status || error.response?.status || 0);
+  const message = getAiErrorMessage(error);
 
-      if (provider.name === 'Groq') {
-        groqSkippedAt = Date.now();
-        groqRetryDelay = /per day|tpd|daily/i.test(String(error.message))
-          ? GROQ_RETRY_DAY
-          : GROQ_RETRY_MINUTE;
+  return status === 429 ||
+    status >= 500 ||
+    /rate.?limit|too many requests|quota|overloaded|capacity|temporarily unavailable/i.test(message);
+}
+
+// Поддерживает Retry-After и лимитные заголовки Groq.
+// Groq может возвращать значения длительности вроде "2s" или "1m30s".
+function parseRetryDuration(value) {
+  if (value === null || value === undefined || value === '') return null;
+
+  const numeric = Number(value);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return numeric * 1000;
+  }
+
+  const text = String(value).trim();
+  const parts = [...text.matchAll(/(\d+(?:\.\d+)?)(ms|s|m|h)/gi)];
+
+  if (parts.length) {
+    return parts.reduce((total, part) => {
+      const amount = Number(part[1]);
+      const unit = part[2].toLowerCase();
+      const multiplier = unit === 'h' ? 3600000
+        : unit === 'm' ? 60000
+        : unit === 's' ? 1000
+        : 1;
+
+      return total + amount * multiplier;
+    }, 0);
+  }
+
+  const date = Date.parse(text);
+  if (Number.isFinite(date)) return Math.max(1000, date - Date.now());
+
+  return null;
+}
+
+function getRetryAfterMs(error, fallback, providerName = '') {
+  const headers = error.headers || error.response?.headers || {};
+  const readHeader = (name) => {
+    if (typeof headers.get === 'function') return headers.get(name);
+    return headers[name] || headers[name.toLowerCase()];
+  };
+
+  const retryAfter = parseRetryDuration(readHeader('retry-after'));
+  if (retryAfter) return retryAfter;
+
+  if (providerName === 'Groq') {
+    const resetValues = [
+      parseRetryDuration(readHeader('x-ratelimit-reset-requests')),
+      parseRetryDuration(readHeader('x-ratelimit-reset-tokens'))
+    ].filter((value) => value && value > 0);
+
+    if (resetValues.length) return Math.max(...resetValues);
+  }
+
+  return fallback;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function aiCompletion(params) {
+  const groq = AI_PROVIDERS[0];
+  const fallbackProviders = AI_PROVIDERS.slice(1);
+
+  // 1. Сначала проверяем Groq. После окончания cooldown возвращаемся к нему.
+  if (Date.now() >= groqNextProbeAt) {
+    try {
+      const result = await clientFor(groq).chat.completions.create({
+        ...params,
+        model: groq.model
+      });
+
+      if (groqNextProbeAt > 0) {
+        console.log(`✅ Лимиты Groq восстановились. Возвращаемся на ${groq.model}.`);
       }
 
-      const nextIndex = (aiProviderIndex + 1) % AI_PROVIDERS.length;
-      if (nextIndex === aiProviderIndex) break; // провайдер с ключом один
-      aiProviderIndex = nextIndex;
-      console.log(`🔄 Переключение: ${provider.name} → ${currentAiProvider().name}`);
+      groqNextProbeAt = 0;
+      return result;
+    } catch (error) {
+      if (!shouldFallback(error)) throw error;
+
+      const message = getAiErrorMessage(error);
+      const dailyLimit = /per day|tpd|daily|tokens per day/i.test(message);
+      const fallbackDelay = dailyLimit ? GROQ_RETRY_DAILY : GROQ_RETRY_DEFAULT;
+      const delay = getRetryAfterMs(error, fallbackDelay, 'Groq');
+      groqNextProbeAt = Date.now() + delay;
+
+      console.error(
+        `⚠️ Groq (${groq.model}) временно недоступен: ${message.slice(0, 500)}`
+      );
+      console.error(
+        `🔁 Переключаемся на резервные модели OpenRouter. Повторная проверка Groq через ${Math.ceil(delay / 1000)} сек.`
+      );
     }
   }
 
-  throw lastError || new Error('Нет доступных AI-провайдеров');
+  // 2. Последовательно пробуем Gemma, затем GPT-OSS.
+  // Для каждой модели свой cooldown, чтобы сбой одной не блокировал другую.
+  const errors = [];
+  let attempted = false;
+
+  for (const provider of fallbackProviders) {
+    const nextProbeAt = providerNextProbeAt.get(provider.model) || 0;
+    if (Date.now() < nextProbeAt) {
+      console.warn(
+        `⏭️ Пропускаем ${provider.model}: cooldown ещё ${Math.ceil((nextProbeAt - Date.now()) / 1000)} сек.`
+      );
+      continue;
+    }
+
+    attempted = true;
+    const maxRetries = 2;
+    let providerSucceeded = false;
+    let lastError = null;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const result = await clientFor(provider).chat.completions.create({
+          ...params,
+          model: provider.model
+        });
+
+        providerNextProbeAt.delete(provider.model);
+        console.log(`✅ Успешный ответ от OpenRouter (${provider.model}).`);
+        providerSucceeded = true;
+        return result;
+      } catch (error) {
+        lastError = error;
+        const status = Number(error.status || error.response?.status || 0);
+        const message = getAiErrorMessage(error);
+        const retryable = status === 429 || status >= 500 ||
+          /rate.?limit|too many requests|quota|overloaded|capacity|temporarily unavailable/i.test(message);
+
+        console.error(
+          `⚠️ OpenRouter (${provider.model}) — попытка ${attempt + 1}/${maxRetries + 1}, HTTP ${status || 'unknown'}: ${message.slice(0, 700)}`
+        );
+
+        if (!retryable) break;
+
+        const retryAfter = getRetryAfterMs(error, 0, 'OpenRouter');
+        if (retryAfter > 10000) {
+          providerNextProbeAt.set(provider.model, Date.now() + retryAfter);
+          console.warn(
+            `⏳ ${provider.model} попросила повторить запрос через ${Math.ceil(retryAfter / 1000)} сек. Переходим к следующей модели.`
+          );
+          break;
+        }
+
+        if (attempt < maxRetries) {
+          const waitMs = retryAfter || (1500 * (attempt + 1));
+          console.warn(
+            `🔄 Повторяем запрос к ${provider.model} через ${Math.ceil(waitMs / 1000)} сек.`
+          );
+          await sleep(waitMs);
+          continue;
+        }
+
+        providerNextProbeAt.set(
+          provider.model,
+          Date.now() + getRetryAfterMs(error, OPENROUTER_RETRY_DEFAULT, 'OpenRouter')
+        );
+      }
+    }
+
+    if (!providerSucceeded && lastError) {
+      errors.push(`${provider.model}: ${getAiErrorMessage(lastError).slice(0, 350)}`);
+      console.warn(`➡️ ${provider.model} не сработала. Пробуем следующую резервную модель.`);
+    }
+  }
+
+  if (!attempted) {
+    const waits = fallbackProviders.map((provider) => {
+      const until = providerNextProbeAt.get(provider.model) || 0;
+      return `${provider.model}: ${Math.max(1, Math.ceil((until - Date.now()) / 1000))} сек.`;
+    });
+    throw new Error(
+      `Все резервные модели OpenRouter временно на паузе. ${waits.join(' | ')}`
+    );
+  }
+
+  throw new Error(
+    `Все AI-провайдеры временно недоступны. ${errors.join(' || ') || 'Нет доступных резервных моделей.'}`
+  );
 }
 
 const MEMORY_SIZE = 8;
@@ -2338,7 +2495,11 @@ bot.on('text', async (ctx, next) => {
   const isReply =
     ctx.message.reply_to_message?.from?.id === bot.botInfo.id;
 
-  const addressed = isPrivate || mentioned || isReply;
+  // Фраза-пробуждение: в группе бот воспринимает её как прямое обращение.
+  // Регистр не важен; допускаются пробелы и знаки пунктуации между словами.
+  const wakePhraseMentioned = /жопик[\s,!.?…:;—–-]*попик/iu.test(message);
+
+  const addressed = isPrivate || mentioned || isReply || wakePhraseMentioned;
 
   // Реакция на ключевые слова (работает в любом чате)
   const trigger = findTrigger(ctx.chat.id, message);
@@ -2388,7 +2549,7 @@ bot.on('text', async (ctx, next) => {
 
   // Защита от спама: не чаще одного ответа ИИ на человека за AI_COOLDOWN.
   // Предупреждаем один раз за окно, дальше молча игнорируем.
-  if (!spontaneous) {
+  if (!spontaneous && !wakePhraseMentioned) {
     const cooldownKey = `ai:${ctx.chat.id}:${ctx.from.id}`;
     const wait = checkCooldown(cooldownKey, AI_COOLDOWN);
     if (wait) {
@@ -2510,30 +2671,28 @@ bot.on('text', async (ctx, next) => {
     }
 
   } catch (error) {
-    console.error('AI error:', error.message);
+  console.error('AI error:', error.message);
 
-    // Не оставляем в истории вопрос без ответа, иначе при следующем запросе
-    // в модель уйдут два сообщения пользователя подряд
-    if (chatHistory.messages[chatHistory.messages.length - 1] === userEntry) {
-      chatHistory.messages.pop();
-    }
+  if (chatHistory.messages[chatHistory.messages.length - 1] === userEntry) {
+    chatHistory.messages.pop();
+  }
 
-    // 429 здесь = лимиты кончились у ОБЕИХ провайдеров (aiCompletion уже переключался)
-    if (error.status === 429 || error.message.includes('429')) {
-      if (!spontaneous) {
-        await ctx.reply(
-          '⏳ Лимиты всех AI-провайдеров исчерпаны. Попробуй через минуту.'
-        );
-      }
-      return;
-    }
-
+  // 429 = лимиты кончились у ОБЕИХ провайдеров
+  if (error.status === 429 || error.message.includes('429')) {
     if (!spontaneous) {
       await ctx.reply(
-        '❌ Ошибка при обращении к AI.'
+        '⏳ Лимиты всех AI-провайдеров исчерпаны. Попробуй через минуту.'
       );
     }
+    return;
   }
+
+  if (!spontaneous) {
+    await ctx.reply(
+      '❌ Ошибка при обращении к AI.'
+    );
+  }
+}
 });
 
 // ==================================================
