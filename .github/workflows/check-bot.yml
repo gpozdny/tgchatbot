@@ -25,20 +25,20 @@ jobs:
           echo 'a7781248fb98fbbe304d23ca50aecfabea5b217aea43034216982ac6a9288d1d  dmitri.onnx' | sha256sum -c
           curl -fsSL 'https://huggingface.co/IhorShevchuk/piper1-voices-fp16-quantized/resolve/1455883dac179e571c6508ac288944ef5e6b716d/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json' -o dmitri.json
           sha256sum dmitri.json
-          node --input-type=module <<'JS'
+          MALLOC_ARENA_MAX=2 node --input-type=module <<'JS'
           import load from '@echogarden/espeak-ng-emscripten';
           import * as ort from 'onnxruntime-node';
           import fs from 'node:fs';
           const m=await load(), e=await new m.eSpeakNGWorker();
           e.set_voice('ru');
-          const phonemes=String(e.synthesize_ipa('Доброе утро, сегодня отличная погода.').ipa).replaceAll('_','').trim().replace(/\s+/g,' ')+'.';
+          const phonemes=String(e.synthesize_ipa('Добрый день!').ipa).replaceAll('_','').trim().replace(/\s+/g,' ')+'.';
           const map=JSON.parse(fs.readFileSync('dmitri.json')).phoneme_id_map;
           const ids=[...map['^'],...map['_']];
           for(const p of phonemes.normalize('NFD'))if(map[p])ids.push(...map[p],...map['_']);
           ids.push(...map['$']);
-          const s=await ort.InferenceSession.create('dmitri.onnx',{intraOpNumThreads:1,interOpNumThreads:1,enableCpuMemArena:false,enableMemPattern:false,graphOptimizationLevel:'basic'});
-          console.log('INPUTS',s.inputNames,phonemes,ids.length);
+          console.log('MEM',process.memoryUsage());const s=await ort.InferenceSession.create('dmitri.onnx',{intraOpNumThreads:1,interOpNumThreads:1,enableCpuMemArena:false,enableMemPattern:false,graphOptimizationLevel:'disabled'});
+          console.log('MEM',process.memoryUsage());console.log('INPUTS',s.inputNames,phonemes,ids.length);
           const input=new ort.Tensor('int64',BigInt64Array.from(ids,BigInt),[1,ids.length]);
-          const res=await s.run({input,input_lengths:new ort.Tensor('int64',BigInt64Array.of(BigInt(ids.length)),[1]),scales:new ort.Tensor('float32',Float32Array.of(.667,1,.8),[3])});
-          console.log('SYNTH',res.output.data.length,process.resourceUsage().maxRSS);
+          for(let i=0;i<4;i++){const res=await s.run({input,input_lengths:new ort.Tensor('int64',BigInt64Array.of(BigInt(ids.length)),[1]),scales:new ort.Tensor('float32',Float32Array.of(.667,1,.8),[3])});
+          console.log('SYNTH',res.output.data.length,process.resourceUsage().maxRSS);}
           JS
