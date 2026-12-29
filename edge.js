@@ -21,17 +21,19 @@ async function synthesize(text, voice, rate, locale) {
   } finally { tts.close(); }
 }
 
-function english(text, rate, gender) {
+function english(text, rate, gender, alternate=false) {
   const voices = gender==='female'
     ? ['en-US-AvaMultilingualNeural','en-US-EmmaMultilingualNeural']
     : ['en-US-BrianMultilingualNeural','en-US-AndrewMultilingualNeural'];
+  if (alternate) voices.reverse();
   return render(text,rate,voices,'en-US');
 }
 
-function russian(text, rate, gender) {
+function russian(text, rate, gender, alternate=false) {
   const voices = gender==='female'
     ? ['en-US-AvaMultilingualNeural','en-US-EmmaMultilingualNeural']
     : ['ru-RU-DmitryNeural','en-US-BrianMultilingualNeural'];
+  if (alternate) voices.reverse();
   return render(text,rate,voices,'ru-RU');
 }
 

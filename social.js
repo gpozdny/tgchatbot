@@ -1,4 +1,5 @@
 'use strict';
+const {profiles,getProfile,genderFor}=require('./voice-profiles');
 const {withAction}=require('./chat-action');
 
 const clamp = n => Math.max(0, Math.min(100, Math.round(n)));
@@ -237,17 +238,52 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     if (/^(female|женский|ж)$/iu.test(arg)) return 'female';
     if (/^(male|мужской|м)$/iu.test(arg)) return 'male';
   }
-  function voiceInfo(value,cmd) {
-    return 'Голос для RU и EN: '+(value==='female'?'женский':'мужской')+
-      '. /'+cmd+' female — женский, /'+cmd+' male — мужской. Текст RU и EN передаётся Microsoft Edge TTS.';
+  const samples={
+    ru:'Привет! Узнаёшь меня? Вот так теперь звучит мой голос.',
+    en:'Hello! Do you recognize me? This is how my voice sounds now.',
+    uk:'Привіт! Впізнаєш мене? Так тепер звучить мій голос.',
+    de:'Hallo! Erkennst du mich? So klingt jetzt meine Stimme.',
+    fr:'Bonjour ! Tu me reconnais ? Voici ma nouvelle voix.',
+    es:'¡Hola! ¿Me reconoces? Así suena mi nueva voz.',
+    pl:'Cześć! Poznajesz mnie? Tak teraz brzmi mój głos.'
+  };
+  function voiceInfo(ctx,settings,cmd) {
+    const key=persona(ctx.chat.id),profile=getProfile(key);
+    const mode=settings[cmd+'Gender'] || 'auto';
+    const sex=genderFor(key,mode)==='female'?'женский':'мужской';
+    const fx=settings[cmd+'Effects']!==false;
+    return profile.name+' · '+(mode==='auto'?'авто · ':'')+sex+' (RU/EN) · '+
+      (fx?profile.style:'эффекты выключены')+'\n/'+cmd+' auto, male, female · /'+cmd+' effects on или off'+
+      '\n/'+cmd+' test — послушать, /'+cmd+' list — все голоса. Текст RU и EN передаётся Microsoft Edge TTS.';
   }
-  register('voice',async(ctx,arg,p,r)=>{
-    if (gender(arg)) {
-      if (ctx.chat.type !== 'private' && !(await isAdmin(ctx))) return ctx.reply('В группе голос настраивает администратор.');
-      r.voiceGender=gender(arg);
-      persist();
-      return ctx.reply(voiceInfo(r.voiceGender,'voice')+' Частота: '+(r.voice || 0)+'%. Язык: '+languages[r.voiceLang || 'ru']+'.');
+  async function voiceControl(ctx,arg,settings,cmd) {
+    const option=arg.toLowerCase();
+    const key=persona(ctx.chat.id);
+    if (option==='list') return ctx.reply('Голоса персонажей в режиме auto (RU/EN)\n'+
+      Object.entries(profiles).map(([id,p])=>'/'+id+' · '+p.name+' ('+(p.gender==='female'?'ж':'м')+') — '+p.style).join('\n')+
+      '\n/'+cmd+' test — послушать текущий голос.');
+    if (option==='test') {
+      slow(ctx,'voice-sample:'+ctx.from.id,10000);
+      const lang=settings[cmd+'Lang'] || 'ru';
+      const source=await withAction(ctx,'record_voice',()=>studio.voice(samples[lang],key,lang,
+        settings[cmd+'Gender'],settings[cmd+'Effects']));
+      return ctx.replyWithVoice({source,filename:'sample.ogg'},{caption:getProfile(key).name+' · /'+cmd+' · '+languages[lang]});
     }
+    const mode=gender(option) || (option==='auto'?'auto':null);
+    const fx=option.match(/^effects (on|off)$/);
+    if (!mode && !fx) return ctx.reply(voiceInfo(ctx,settings,cmd));
+    if (cmd==='voice' && ctx.chat.type!=='private' && !(await isAdmin(ctx)))
+      return ctx.reply('В группе голос настраивает администратор.');
+    if (mode) settings[cmd+'Gender']=mode;
+    if (fx) settings[cmd+'Effects']=fx[1]==='on';
+    persist();
+    return ctx.reply(voiceInfo(ctx,settings,cmd)+(cmd==='voice'
+      ? '\nЧастота: '+(settings.voice || 0)+'%. Язык: '+languages[settings.voiceLang || 'ru']+'.'
+      : '\nТолько для тебя в этом чате.'));
+  }
+  const isVoiceControl=arg=>gender(arg) || /^(auto|test|list|effects(?: on| off)?)$/i.test(arg);
+  register('voice',async(ctx,arg,p,r)=>{
+    if (isVoiceControl(arg)) return voiceControl(ctx,arg,r,'voice');
     if (/^lang(?: |$)/i.test(arg)) {
       const code=arg.slice(5).trim().toLowerCase();
       if (!Object.hasOwn(languages,code)) return ctx.reply('Язык ответов: '+languages[r.voiceLang || 'ru']+'. /voice lang ru\n'+languageList);
@@ -263,7 +299,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       r.voice = chance;
       persist();
     }
-    return ctx.reply(voiceInfo(r.voiceGender,'voice')+'\n🎙 Голосовые ответы: ' + (r.voice || 0) +
+    return ctx.reply(voiceInfo(ctx,r,'voice')+'\n🎙 Голосовые ответы: ' + (r.voice || 0) +
       '%. Язык: '+languages[r.voiceLang || 'ru']+'. /voice lang — выбрать язык.\n/voice on — 20%, /voice 50 — 50%, /voice always — всегда, /voice off — текст.');
   });
   async function reply(ctx,text,extra) {
@@ -273,7 +309,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
         const voice = await withAction(ctx,'record_voice',async()=>{
           const lang=state[id].voiceLang || 'ru';
           const spoken=lang==='ru' ? text : await translate(id,text,lang);
-          return studio.voice(spoken,persona(id),lang,state[id].voiceGender);
+          return studio.voice(spoken,persona(id),lang,state[id].voiceGender,state[id].voiceEffects);
         });
         return await ctx.replyWithVoice({source:voice,filename:'reply.ogg'},extra);
       } catch (e) { console.warn('Voice fallback',e.code || e.status || e.name); }
@@ -299,12 +335,8 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     return ctx.replyWithSticker({source:data,filename:'sticker.webp'},{reply_to_message_id:msg.message_id});
   });
   register('dub',async(ctx,arg,p)=>{
-    if (gender(arg)) {
-      p.dubGender=gender(arg);
-      persist();
-      return ctx.reply(voiceInfo(p.dubGender,'dub')+' Только для тебя в этом чате.');
-    }
-    const help = voiceInfo(p.dubGender,'dub')+'\nТвой язык озвучки: '+languages[p.dubLang || 'ru']+'.\n'+languageList+
+    if (isVoiceControl(arg)) return voiceControl(ctx,arg,p,'dub');
+    const help = voiceInfo(ctx,p,'dub')+'\nТвой язык озвучки: '+languages[p.dubLang || 'ru']+'.\n'+languageList+
       '\n/dub lang ru — запомнить язык для тебя в этом чате.\nОтветь на видео: /dub для шутки, /dub en для одного ролика или /dub en свой текст для перевода и озвучки.';
     if (/^lang(?: |$)/i.test(arg)) {
       const code=arg.slice(5).trim().toLowerCase();
@@ -335,7 +367,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       if (custom) return lang==='ru' && !explicit ? custom : translate(id,custom,lang);
       media=await loadMedia(ctx,{file,video:true},'Опиши сюжет для смешной переозвучки');
       return generate(Math.max(1,Math.round(seconds*2.35)),seconds);
-    },{lang,gender:p.dubGender,custom:!!custom,expand:generate,onText:text=>{caption=text;}}));
+    },{lang,gender:p.dubGender,effects:p.dubEffects,custom:!!custom,expand:generate,onText:text=>{caption=text;}}));
     return ctx.replyWithVideo({source:data,filename:'dub.mp4'},{caption,supports_streaming:true,reply_to_message_id:msg.message_id});
   });
   return { track, context, reply, publish };

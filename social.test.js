@@ -86,7 +86,7 @@ test('actual Russian voice, quote PNG, WebP and dubbed MP4',async t=>{
   axios.get.mock.mockImplementation(async()=>({data:clip}));
   const sticker=await studio.sticker(ctx,{duration:3},true);
   assert.equal(sticker.toString('ascii',8,12),'WEBP');
-  const dubbed=await studio.dub(ctx,{duration:3},'anime',async()=> 'Всем привет!');
+  const dubbed=await studio.dub(ctx,{duration:3},'anime',async()=> 'Всем привет!',{gender:'male'});
   const audio=run(['-i','pipe:0','-map','0:a:0','-f','s16le','pipe:1'],dubbed);
   assert.ok(audio.some(x=>x!==0));
 });
@@ -215,13 +215,28 @@ test('dub language is per member, overrides are temporary, group voice is admin-
   assert.equal(await app.reply(ctx,'привет'),'audio');
   assert.equal(seen.at(-1),'pl');
   assert.deepEqual(actions,['record_voice','record_voice']);
+  await run('voice','effects off',2);
+  assert.equal(state[-2].voiceEffects,undefined);
+  await run('voice','effects off');
+  await run('voice','auto');
+  assert.equal(state[-2].voiceEffects,false);
+  assert.equal(state[-2].voiceGender,'auto');
+  assert.equal(state[-2].voice,100);
+  await run('dub','effects off',2);
+  await run('dub','auto',2);
+  assert.equal(state[-2].people[2].dubEffects,false);
+  assert.equal(state[-2].people[2].dubGender,'auto');
+  assert.equal(state[-2].people[1].dubEffects,undefined);
+  assert.match(await run('voice','list'),/Сатана/);
+  assert.equal(await run('voice','test'),'audio');
+  assert.equal(await run('dub','test',2),'audio');
 });
 test('speech is paced without speedup or splitting words',async()=>{
   assert.equal(studio.diction('Видео в Telegram!!!'),'Видео в Телеграм!');
   for(const key of Object.keys(studio.presets)) assert.ok(studio.delivery(key,'ru')[0]<=150);
   const text='Сегодня мы проверяем звук и слушаем короткую историю про весёлого кота.';
-  await assert.rejects(studio.narration(text,'anime','ru',1,true),/too long/);
-  const result=await studio.narration(text,'anime','ru',3,false);
+  await assert.rejects(studio.narration(text,'anime','ru',1,true,'male'),/too long/);
+  const result=await studio.narration(text,'anime','ru',3,false,'male');
   assert.ok(result.audio.length<=3*44100);
   assert.ok(text.startsWith(result.phrase+' '));
   for (const [code,sample] of Object.entries({ru:'Добрый день',uk:'Добрий день',en:'Good morning',de:'Guten Tag',es:'Buenos días',fr:'Bonjour',pl:'Dzień dobry'})) {
@@ -300,7 +315,7 @@ test('dub matches actual fractional video duration despite rounded Telegram meta
       return pcm;
     });
     for(const custom of [true,false]){
-      const result=await studio.dub(ctx,{duration:4},'default',async()=>'Hi',
+      const result=await studio.dub(ctx,{duration:4},custom?'satan':'anime',async()=>'Hi',
         {lang:'en',custom,expand:async()=>{rewrites++;return 'Longer script';}});
       // FFmpeg writes version-zero track headers in movie time units.
       const scale=result.readUInt32BE(result.indexOf('mvhd')+16);
@@ -312,4 +327,28 @@ test('dub matches actual fractional video duration despite rounded Telegram meta
     }
     assert.equal(rewrites,1);
   } finally {process.env.EDGE_TTS_DISABLED=prior;}
+});
+
+test('all persona filters produce distinct OGG voice messages with automatic and manual selection',async t=>{
+  const {profiles,genderFor,audioFilters}=require('./voice-profiles');
+  assert.deepEqual(Object.keys(profiles).sort(),Object.keys(studio.presets).sort());
+  assert.equal(genderFor('anime','male'),'male');
+  assert.equal(genderFor('god','female'),'female');
+  assert.deepEqual(audioFilters('satan',false),audioFilters('anime',false));
+  const pcm=Buffer.alloc(44100);
+  for(let i=0;i<22050;i++) pcm.writeInt16LE(Math.round(6000*Math.sin(i/16)+900*Math.sin(i/2)),2*i);
+  const old=process.env.EDGE_TTS_DISABLED;
+  delete process.env.EDGE_TTS_DISABLED;
+  const inputs=[],outputs=new Set();
+  t.mock.method(require('./edge'),'english',async(text,rate,gender)=>{inputs.push(gender);return pcm;});
+  try {
+    for(const [key,p] of Object.entries(profiles)){
+      const ogg=await studio.voice('Example',key,'en','auto');
+      assert.equal(inputs.at(-1),p.gender,key);
+      assert.equal(ogg.toString('ascii',0,4),'OggS',key);
+      assert.ok(ogg.length>1000,key);
+      outputs.add(audioFilters(key).join(','));
+    }
+    assert.equal(outputs.size,Object.keys(profiles).length);
+  } finally {process.env.EDGE_TTS_DISABLED=old;}
 });

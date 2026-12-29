@@ -6,6 +6,7 @@ const exec = require('node:util').promisify(require('node:child_process').execFi
 const axios = require('axios');
 const { ffmpegPath } = require('./video-frames');
 
+const {getProfile,genderFor,audioFilters}=require('./voice-profiles');
 const presets = {
   default:[163,48,54], therapist:[136,51,38], detective:[145,31,34], hacker:[188,49,32],
   gopnik:[190,42,63], toxic:[201,36,73], scientist:[156,50,27], anime:[195,77,80],
@@ -30,12 +31,13 @@ function delivery(key,lang) {
   return [Math.round((lang==='ru' || lang==='uk' ? 138 : 148)+(rate-163)*0.25),
     Math.round(49+(pitch-48)*0.42), Math.round(45+(range-54)*0.45)];
 }
-async function speech(text, key, lang='ru', gender='male') {
+async function speech(text, key, lang='ru', gender) {
+  gender=genderFor(key,gender);
   const [rate,pitch,range] = delivery(key,lang);
   const clean = diction(text,lang).slice(0,800);
   if (!clean) throw new Error('Empty voice');
   if (lang === 'en' && process.env.EDGE_TTS_DISABLED !== '1') {
-    const audio = await require('./edge').english(clean,rate,gender);
+    const audio = await require('./edge').english(clean,rate,gender,getProfile(key).alternate);
     if (audio) return audio;
     throw Object.assign(new Error('English neural voice unavailable'), {
       code:'ENGLISH_UNAVAILABLE',
@@ -44,7 +46,7 @@ async function speech(text, key, lang='ru', gender='male') {
   }
   if (lang === 'ru') {
     if (process.env.EDGE_TTS_DISABLED !== '1') {
-      const edge = await require('./edge').russian(clean,rate,gender);
+      const edge = await require('./edge').russian(clean,rate,gender,getProfile(key).alternate);
       if (edge) return edge;
     }
     if (gender==='female') throw Object.assign(new Error('Female voice unavailable'), {
@@ -101,10 +103,10 @@ async function download(ctx,file,limit=20*1024*1024) {
   return Buffer.from(response.data);
 }
 const pcm=['-f','s16le','-ar','22050','-ac','1','-i','voice.raw'];
-function voice(text,key,lang='ru',gender) {
+function voice(text,key,lang='ru',gender,effects=true) {
   return job(async(write,render)=>{
     await write('voice.raw',await speech(text,key,lang,gender));
-    return render([...pcm,'-af','highpass=f=75,alimiter=limit=0.94','-c:a','libopus','-b:a','48k','-ar','48000','-application','voip'],'voice.ogg');
+    return render([...pcm,'-af',audioFilters(key,effects).join(','),'-c:a','libopus','-b:a','48k','-ar','48000','-application','voip'],'voice.ogg');
   });
 }
 // Fit natural speech by measuring the actual PCM. Never cut the audio mid-word.
@@ -190,7 +192,7 @@ async function dub(ctx,file,key,script,options={}) {
     }
     const tempo=Math.max(0.82,audio.length/44100/target);
     await write('voice.raw',spaceSpeech(audio,target*tempo));
-    const filters=['highpass=f=75','atempo='+tempo.toFixed(6),'alimiter=limit=0.94',
+    const filters=[...audioFilters(key,options.effects,tempo),
       'aresample=44100','apad','atrim=end_sample='+Math.round(seconds*44100),'asetpts=PTS-STARTPTS'];
     const video = await render(['-f','mov','-i','clip.mp4',...pcm,'-map','0:v:0','-map','1:a:0',
       '-af',filters.join(','),'-c:v','copy','-c:a','aac','-ar','44100','-b:a','96k',
