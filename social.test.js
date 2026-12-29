@@ -1,7 +1,16 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {observe,installSocial,mood,voiceChance,claim}=require('./social');
+if (process.env.PIPER_TEST !== '1') process.env.PIPER_DISABLED='1';
 const studio=require('./studio');
+test('Piper keeps words intact and bounds the size of speech segments',()=>{
+  const {phrases}=require('./neural');
+  const text='Сегодня мы проверяем звук и слушаем короткую историю про весёлого кота.';
+  const lines=phrases(text).trim().split('\n');
+  assert.equal(lines.join(' '),text);
+  assert.ok(lines.every(line=>line.length<=23));
+  assert.throws(()=>phrases('1'.repeat(100)),/Long token/);
+});
 const {execFileSync}=require('node:child_process');
 const {ffmpegPath}=require('./video-frames');
 test('preferences, consent, mood decay, contradiction and chat privacy',()=>{
@@ -82,7 +91,7 @@ test('bot middleware dispatches the new commands and restores settings', async()
       process:{env:{BOT_TOKEN:'fake',GROQ_API_KEY:'fake',OPENROUTER_API_KEY:'fake'}},
       __dirname:dir,console,setInterval:()=>({unref(){}}),setTimeout:()=>({unref(){}}),clearTimeout,Buffer,URL};
     vm.runInNewContext(source+
-      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};globalThis.dispatch=bot.middleware();globalThis.commands=Array.from(commandHandlers.keys());',
+      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};globalThis.dispatch=bot.middleware();globalThis.requests=resetRequests;globalThis.commands=Array.from(commandHandlers.keys());',
       sandbox);
     return sandbox;
   }
@@ -111,6 +120,9 @@ test('bot middleware dispatches the new commands and restores settings', async()
     assert.match(await run('/memory'),/Люблю осень/);
     assert.match(await run('/voice'),/37%/);
     const start = async chat => (await run('/hardreset',chat)).match(/\/hardreset \d{6}/)[0];
+    const expired = await start();
+    app.requests.get('123/15').until=0;
+    assert.match(await run(expired),/устарел/);
     const canceled = await start();
     await run('/hardreset cancel');
     assert.match(await run(canceled),/устарел/);

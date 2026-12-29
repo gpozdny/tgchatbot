@@ -69,6 +69,11 @@ async function russian(text, rate) {
   try { input = phrases(text); } catch { return; }
   try {
     await install();
+    // Reserve room for the separate process on memory-limited hosts.
+    const limit = process.constrainedMemory?.();
+    if (limit && limit - process.memoryUsage().rss < 132 * 1024 * 1024) {
+      throw new Error('Insufficient memory for Piper');
+    }
     const task = exec(binary, ['-m','voice.onnx','--output_raw','--length_scale',String(138/rate),
       '--sentence_silence','0.10'], {
       cwd:cache, encoding:'buffer', timeout:90000, maxBuffer:6000000, killSignal:'SIGKILL',
