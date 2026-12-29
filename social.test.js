@@ -91,7 +91,7 @@ test('bot middleware dispatches the new commands and restores settings', async()
       process:{env:{BOT_TOKEN:'fake',GROQ_API_KEY:'fake',OPENROUTER_API_KEY:'fake'}},
       __dirname:dir,console,setInterval:()=>({unref(){}}),setTimeout:()=>({unref(){}}),clearTimeout,Buffer,URL};
     vm.runInNewContext(source+
-      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};globalThis.dispatch=bot.middleware();globalThis.requests=resetRequests;globalThis.commands=Array.from(commandHandlers.keys());',
+      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};bot.telegram.getChatAdministrators=async()=>[];aiCompletion=async()=>({choices:[{message:{content:"Тестовая шутка"}}]});globalThis.dispatch=bot.middleware();globalThis.requests=resetRequests;globalThis.commands=Array.from(commandHandlers.keys());',
       sandbox);
     return sandbox;
   }
@@ -99,7 +99,7 @@ test('bot middleware dispatches the new commands and restores settings', async()
     let app=boot();
     async function run(text,chat=123,user=15,status='administrator'){
       const replies=[];
-      const message={text,entities:[{type:'bot_command',offset:0,length:text.split(' ')[0].length}],
+      const message={text,entities:text.startsWith('/') ? [{type:'bot_command',offset:0,length:text.split(' ')[0].length}] : [],
         message_id:1,chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id:user,first_name:'user'}};
       const ctx=new Context({message},{getChatMember:async()=>({status})},{id:99,username:'testbot'});
       ctx.reply=async t=>replies.push(t);
@@ -107,6 +107,7 @@ test('bot middleware dispatches the new commands and restores settings', async()
       assert.ok(replies.every(x=>x.length<=4096));
       return replies.join('\n');
     }
+    assert.equal(await run('Жопик Попик расскажи шутку',-555),'Тестовая шутка');
     const help=await run('/help');
     for(const cmd of app.commands) assert.ok(help.includes('/'+cmd),cmd);
     for(const cmd of ['memory','mood','relationship','detect','roast','news','quote','sticker','dub','voice']){
