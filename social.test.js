@@ -112,3 +112,59 @@ test('bot middleware dispatches the new commands and restores settings', async()
     assert.match(await run('/voice'),/37%/);
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
+
+test('three direct insults, an apology, neutral contexts and decay',()=>{
+  const r={},p={};
+  const names=['задетое','раздражённое','злое'];
+  ['лох','жопа','чушпан'].forEach((word,i)=>{
+    const at=200000+i*30000;
+    observe(r,p,'Жопик Попик ты '+word,i,at,true);
+    assert.equal(mood(r,at).name,names[i]);
+  });
+  assert.equal(r.mood.irritation,80);
+  assert.equal(p.affinity,29);
+  observe(r,p,'Прости!',5,270000,true);
+  assert.equal(mood(r,270000).irritation,71);
+  assert.equal(mood(r,270000+86400000).name,'спокойное');
+  for(const [text,direct] of [['ты не лох',true],['ты лох',false],['что означает «ты лох»?',true],
+    ['ты застраховал автомобиль?',true],['Жопик Попик, привет',true],['у меня плохо работает сеть',true]]) {
+    const room={}; observe(room,{},text,1,100000,direct);
+    assert.equal(room.mood.irritation,12,text);
+  }
+});
+test('dub language is per member, overrides are temporary, group voice is admin-only',async()=>{
+  const commands={},state={},seen=[];
+  const app=installSocial({bot:{command:(k,f)=>commands[k]=f},state,dirty(){},flush(){},
+    args:ctx=>ctx.arg,isAdmin:async ctx=>ctx.from.id===1,cooldown:()=>0,persona:()=> 'anime',
+    ask:async(id,task,text)=>{seen.push(task);return 'Hallo';},
+    studio:{dub:async(ctx,file,key,script,opt)=>{seen.push(opt.lang);opt.onText(await script());return Buffer.from('fake');},
+      voice:async(text,key,lang)=>{seen.push(lang);return Buffer.from('fake');}}});
+  const ctx={chat:{id:-2,type:'supergroup'},from:{id:1},message:{reply_to_message:{message_id:4,video_note:{duration:6}}},
+    reply:async t=>t,replyWithVideo:async (v,e)=>e.caption,replyWithVoice:async()=> 'audio'};
+  const run=(cmd,arg,id=1)=>commands[cmd]({...ctx,arg,from:{id}});
+  await run('dub','lang en');
+  assert.match(await run('dub','lang',2),/озвучки: русский/);
+  assert.equal(await run('dub','de привет'),'Hallo');
+  assert.equal(seen[0],'de');
+  assert.match(seen[1],/немецкий/);
+  assert.match(await run('dub','lang'),/озвучки: английский/);
+  await run('voice','lang pl',2);
+  assert.equal(state[-2].voiceLang,undefined);
+  await run('voice','lang pl');
+  await run('voice','always');
+  assert.equal(await app.reply(ctx,'привет'),'audio');
+  assert.equal(seen.at(-1),'pl');
+});
+test('speech is paced without speedup or splitting words',async()=>{
+  assert.equal(studio.diction('Видео в Telegram!!!'),'Видео в Телеграм!');
+  for(const key of Object.keys(studio.presets)) assert.ok(studio.delivery(key,'ru')[0]<=150);
+  const text='Сегодня мы проверяем звук и слушаем короткую историю про весёлого кота.';
+  await assert.rejects(studio.narration(text,'anime','ru',1,true),/too long/);
+  const result=await studio.narration(text,'anime','ru',3,false);
+  assert.ok(result.audio.length<=3*44100);
+  assert.ok(text.startsWith(result.phrase+' '));
+  for (const [code,sample] of Object.entries({ru:'Добрый день',uk:'Добрий день',en:'Good morning',de:'Guten Tag',es:'Buenos días',fr:'Bonjour',pl:'Dzień dobry'})) {
+    const v=await studio.voice(sample,'default',code);
+    assert.ok(v.length>1000,code);
+  }
+});
