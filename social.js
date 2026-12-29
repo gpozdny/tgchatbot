@@ -44,7 +44,7 @@ function observe(room, p, text, id, now = Date.now()) {
   room.mood = m;
   p.turns = (p.turns || 0) + 1;
   p.affinity = clamp((p.affinity ?? 50) + (rude ? -4 : nice ? 3 : p.turns % 5 === 0 ? 1 : 0));
-  if (!safe(text)) return;
+  if (!safe(text) || !text) return;
   if (p.memory && /^(?:я (?:люблю|не люблю|предпочитаю|увлекаюсь|играю в)|мне нравится|мо[её] хобби) [^?]{1,140}$/iu.test(text))
     addFact(p, text);
   if (p.roast) p.samples = [...(p.samples || []), text.slice(0,180)].slice(-12);
@@ -146,6 +146,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
   register('roast', async(ctx,arg,p,r)=>{
     if (arg === 'on' || arg === 'off') {
       p.roast = arg === 'on';
+      p.consent = (p.consent || 0) + 1;
       p.username = p.roast ? ctx.from.username?.toLowerCase() : undefined;
       p.samples = [];
       persist();
@@ -161,11 +162,12 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       const member = await ctx.telegram.getChatMember(ctx.chat.id, Number(id)).catch(()=>null);
       if (member?.user?.username?.toLowerCase() !== username) return ctx.reply('Не могу подтвердить ник. Ответь командой /roast на сообщение участника.');
     }
-    if (!target.samples?.length) return ctx.reply('Пока нет сообщений после согласия.');
+    if (!target.roast || !target.samples?.length) return ctx.reply('Пока нет сообщений после согласия.');
     slow(ctx,'roast:'+ctx.chat.id+':'+id,60000);
     const samples = target.samples;
+    const consent = target.consent;
     const text = await ask(ctx.chat.id,'Сделай дружескую прожарку автора этих реплик в 2–3 фразах. Шути о стиле и темах, без внешности, личных данных, травли и домыслов.',samples);
-    if (target.roast && target.samples === samples) return ctx.reply('🔥 ' + text);
+    if (target.roast && target.consent === consent) return ctx.reply('🔥 ' + text);
   });
 
   async function digest(id,since=0) {

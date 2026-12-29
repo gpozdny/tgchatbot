@@ -58,9 +58,57 @@ test('actual Russian voice, quote PNG, WebP and dubbed MP4',async t=>{
   assert.ok(voice.length>1000);
   const png=await studio.quote(ctx,{date:1700000000},'Антон','Однажды в чате <тест> & друзья');
   assert.equal(png.toString('ascii',1,4),'PNG');
+  axios.get.mock.mockImplementation(async()=>({data:png}));
+  const photo=await studio.sticker(ctx,{},false);
+  assert.equal(photo.toString('ascii',8,12),'WEBP');
+  axios.get.mock.mockImplementation(async()=>({data:clip}));
   const sticker=await studio.sticker(ctx,{duration:3},true);
   assert.equal(sticker.toString('ascii',8,12),'WEBP');
   const dubbed=await studio.dub(ctx,{duration:3},'anime',async()=> 'Всем привет!');
   const audio=run(['-i','pipe:0','-map','0:a:0','-f','s16le','pipe:1'],dubbed);
   assert.ok(audio.some(x=>x!==0));
+});
+
+test('bot middleware dispatches the new commands and restores settings', async()=>{
+  const vm=require('node:vm');
+  const fs=require('node:fs');
+  const path=require('node:path');
+  const os=require('node:os');
+  const {Context}=require('telegraf');
+  const source=fs.readFileSync(path.join(__dirname,'index.js'),'utf8').split('main().catch')[0];
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tg-test-'));
+  function boot(){
+    const sandbox={require:id=>id==='dotenv'?{config(){}}:require(id),
+      process:{env:{BOT_TOKEN:'fake',GROQ_API_KEY:'fake',OPENROUTER_API_KEY:'fake'}},
+      __dirname:dir,console,setInterval:()=>({unref(){}}),setTimeout:()=>({unref(){}}),clearTimeout,Buffer,URL};
+    vm.runInNewContext(source+
+      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};globalThis.dispatch=bot.middleware();globalThis.commands=Array.from(commandHandlers.keys());',
+      sandbox);
+    return sandbox;
+  }
+  try{
+    let app=boot();
+    async function run(text){
+      const replies=[];
+      const message={text,entities:[{type:'bot_command',offset:0,length:text.split(' ')[0].length}],
+        message_id:1,chat:{id:123,type:'private'},from:{id:15,first_name:'user'}};
+      const ctx=new Context({message},{},{id:99,username:'testbot'});
+      ctx.reply=async t=>replies.push(t);
+      await app.dispatch(ctx,async()=>{});
+      assert.ok(replies.every(x=>x.length<=4096));
+      return replies.join('\n');
+    }
+    const help=await run('/help');
+    for(const cmd of app.commands) assert.ok(help.includes('/'+cmd),cmd);
+    for(const cmd of ['memory','mood','relationship','detect','roast','news','quote','sticker','dub','voice']){
+      assert.ok(app.commands.includes(cmd));
+      assert.ok((await run('/'+cmd)).length>0);
+    }
+    await run('/memory on');
+    await run('/memory add Люблю осень');
+    await run('/voice 37');
+    app=boot();
+    assert.match(await run('/memory'),/Люблю осень/);
+    assert.match(await run('/voice'),/37%/);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
