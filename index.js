@@ -2537,10 +2537,10 @@ function buildHelpText() {
     '/detect on, off — сравнивать твои высказывания',
     '/roast @ник — прожарка после /roast on, отмена /roast off',
     '/news — газета группы, on и off — выпуск в 21:00 МСК',
-    '/voice on, off, always или 50 — частота голосовых ответов',
+    '/voice on, off, always или 50 — частота, /voice lang — языки',
     '/quote — карточка цитаты в ответ на сообщение',
     '/sticker — стикер в ответ на фото или видео',
-    '/dub — смешная озвучка в ответ на видео, можно дописать текст',
+    '/dub — озвучить видео, /dub en — разово, /dub lang — языки',
 
     '\n🔎 Поиск и общение',
     '/weather город — узнать погоду',
@@ -4043,8 +4043,6 @@ bot.on('text', async (ctx, next) => {
   // Личные чаты между ботами через Bot API не поддерживаются, игнорируем
   if (fromBot && ctx.chat.type === 'private') return;
 
-  await social.track(ctx);
-
   // Сохраняем сообщения пользователя для портрета
   if (ctx.from && !ctx.from.is_bot) {
     const key = `${ctx.chat.id}:${ctx.from.id}`;
@@ -4089,6 +4087,7 @@ bot.on('text', async (ctx, next) => {
   const wakePhraseMentioned = BOT_NAME_REGEX.test(message);
 
   const addressed = isPrivate || mentioned || isReply || wakePhraseMentioned;
+  await social.track(ctx, addressed);
   const repliedMedia = mediaRef(ctx.message.reply_to_message);
   if (addressed && !fromBot && repliedMedia) {
     return answerAboutMedia(ctx, repliedMedia, message);

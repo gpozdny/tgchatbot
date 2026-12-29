@@ -14,17 +14,32 @@ const presets = {
   chekhov:[158,45,46], satan:[133,21,66], god:[128,32,31]
 };
 let engine, renderer, busy = false;
-async function speech(text, key) {
+function diction(text, lang='ru') {
+  let clean = text.replace(/https?:\/\/\S+/gi,' ').replace(/[\[\]<>_*#\x00-\x1f]/g,' ')
+    .replace(/[^\p{L}\p{N}.,!?:;…'’ —-]/gu,' ').replace(/\s+/g,' ').trim();
+  if (lang==='ru') clean=clean
+    .replace(/(?<!\p{L})Telegram(?!\p{L})/giu,'Телеграм')
+    .replace(/(?<!\p{L})YouTube(?!\p{L})/giu,'Ютуб')
+    .replace(/(?<!\p{L})Wi[- ]?Fi(?!\p{L})/giu,'вай фай')
+    .replace(/(?<!\p{L})ИИ(?!\p{L})/gu,'искусственный интеллект')
+    .replace(/(?<!\p{L})ПК(?!\p{L})/gu,'пэ ка');
+  return clean.replace(/([!?.,])\1+/g,'$1').replace(/\s+[—-]\s+/gu,', ').trim();
+}
+function delivery(key,lang) {
+  const [rate,pitch,range]=presets[key] || presets.default;
+  return [Math.round((lang==='ru' || lang==='uk' ? 138 : 148)+(rate-163)*0.25),
+    Math.round(49+(pitch-48)*0.42), Math.round(45+(range-54)*0.45)];
+}
+async function speech(text, key, lang='ru') {
   engine ||= import('@echogarden/espeak-ng-emscripten').then(async mod => {
     const m = await mod.default();
     return new m.eSpeakNGWorker();
   });
   const speaker = await engine;
-  const [rate,pitch,range] = presets[key] || presets.default;
-  const clean = text.replace(/https?:\/\/\S+/gi,'ссылка').replace(/[\[\]<>_*#\x00-\x1f]/g,' ')
-    .replace(/[^\p{L}\p{N}.,!?:;… —-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,800);
+  const [rate,pitch,range] = delivery(key,lang);
+  const clean = diction(text,lang).slice(0,800);
   if (!clean) throw new Error('Empty voice');
-  speaker.set_voice('ru');
+  speaker.set_voice(lang === 'en' ? 'en-us' : lang);
   speaker.set_rate(rate);
   speaker.set_pitch(pitch);
   speaker.set_range(range);
@@ -61,23 +76,45 @@ async function download(ctx,file,limit=20*1024*1024) {
   return Buffer.from(response.data);
 }
 const pcm=['-f','s16le','-ar','22050','-ac','1','-i','voice.raw'];
-function voice(text,key) {
+function voice(text,key,lang='ru') {
   return job(async(write,render)=>{
-    await write('voice.raw',await speech(text,key));
-    return render([...pcm,'-c:a','libopus','-b:a','32k','-ar','48000','-application','voip'],'voice.ogg');
+    await write('voice.raw',await speech(text,key,lang));
+    return render([...pcm,'-af','highpass=f=75,alimiter=limit=0.94','-c:a','libopus','-b:a','32k','-ar','48000','-application','voip'],'voice.ogg');
   });
 }
-async function dub(ctx,file,key,script) {
+// Fit natural speech by measuring the actual PCM. Never cut the audio mid-word.
+async function narration(text, key, lang, seconds, custom) {
+  const maxBytes = Math.floor(seconds * 44100);
+  const words = diction(text,lang).split(/\s+/);
+  const tooLong = () => Object.assign(new Error('Script too long'), {
+    userMessage:'Текст не помещается без ускорения. Сократи его примерно до '+Math.max(1,Math.floor(seconds*1.6))+' слов.'
+  });
+  if (custom && words.join(' ').length>800) throw tooLong();
+  let length = custom ? words.length : Math.min(words.length, Math.max(1,Math.floor(seconds*2.2)));
+  while (length>0) {
+    const phrase = words.slice(0,length).join(' ').replace(/[,;:—-]+$/,'');
+    if (!phrase) throw tooLong();
+    const audio = await speech(phrase,key,lang);
+    if (audio.length <= maxBytes) return {audio,phrase};
+    if (custom) throw tooLong();
+    const next = Math.min(length-1,Math.floor(length*maxBytes/audio.length*0.94));
+    const sentenceEnd = words.slice(0,next).findLastIndex(w=>/[.!?…]$/u.test(w));
+    length = sentenceEnd>=0 ? sentenceEnd+1 : next;
+  }
+  throw tooLong();
+}
+async function dub(ctx,file,key,script,options={}) {
   const text = await script();
   return job(async(write,render)=>{
     const seconds = Math.max(1,Math.min(60,file.duration || 15));
-    const audio = await speech(text.slice(0,Math.ceil(seconds*18)),key);
+    const {audio,phrase} = await narration(text,key,options.lang || 'ru',Math.max(0.9,seconds-0.25),options.custom);
     await write('voice.raw',audio);
     await write('clip.mp4',await download(ctx,file));
-    const speed = Math.max(1,Math.min(2,audio.length / (44100*seconds)));
-    return render(['-f','mov','-i','clip.mp4',...pcm,'-map','0:v:0','-map','1:a:0',
-      '-af','atempo='+speed.toFixed(3)+',apad','-shortest','-t',String(seconds),
-      '-c:v','copy','-c:a','aac','-b:a','64k','-movflags','+faststart'],'dub.mp4');
+    const video = await render(['-f','mov','-i','clip.mp4',...pcm,'-map','0:v:0','-map','1:a:0',
+      '-af','highpass=f=75,alimiter=limit=0.94,apad','-shortest','-t','61',
+      '-c:v','copy','-c:a','aac','-ar','44100','-b:a','96k','-movflags','+faststart'],'dub.mp4');
+    if (options.onText) options.onText(phrase);
+    return video;
   });
 }
 function sticker(ctx,file,video) {
@@ -134,4 +171,4 @@ async function quote(ctx,msg,name,text) {
     finally { image.free?.(); instance.free?.(); }
   });
 }
-module.exports={voice,quote,dub,sticker,wrap,presets};
+module.exports={voice,quote,dub,sticker,wrap,presets,delivery,diction,narration};
