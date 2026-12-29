@@ -24,7 +24,7 @@ async function synthesize(text, voice, rate) {
 async function russian(text, rate, gender) {
   const voices = gender==='female'
     ? ['en-US-AvaMultilingualNeural','en-US-EmmaMultilingualNeural']
-    : ['ru-RU-DmitryNeural'];
+    : ['ru-RU-DmitryNeural','en-US-BrianMultilingualNeural'];
   for (const voice of voices) {
     const start = Date.now();
     try {
