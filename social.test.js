@@ -130,10 +130,14 @@ test('bot middleware dispatches the new commands and restores settings', async()
       assert.ok(app.commands.includes(cmd));
       assert.ok((await run('/'+cmd)).length>0);
     }
+    assert.match(await run('/pack create Тестовый набор'),/первый стикер/);
+    await run('/pack auto on');
     await run('/memory on');
     await run('/memory add Люблю осень');
     await run('/voice 37');
     app=boot();
+    assert.match(await run('/pack'),/Тестовый набор/);
+    assert.match(await run('/pack'),/Автодобавление в этом чате включено/);
     assert.match(await run('/memory'),/Люблю осень/);
     assert.match(await run('/voice'),/37%/);
     const start = async chat => (await run('/hardreset',chat)).match(/\/hardreset \d{6}/)[0];
@@ -351,4 +355,106 @@ test('all persona filters produce distinct OGG voice messages with automatic and
     }
     assert.equal(outputs.size,Object.keys(profiles).length);
   } finally {process.env.EDGE_TTS_DISABLED=old;}
+});
+
+function packHarness() {
+  const commands={},db={},sets=new Map(),calls=[];
+  let next=0;
+  const sticker=id=>({file_id:'file'+id,file_unique_id:'unique'+id,type:'regular'});
+  const telegram={async callApi(method,p){
+    calls.push({method,p});
+    if (method==='getStickerSet') return sets.get(p.name);
+    if (method==='deleteStickerFromSet') {
+      for(const set of sets.values()) set.stickers=set.stickers.filter(x=>x.file_id!==p.sticker);
+      return true;
+    }
+    const adding=method==='addStickerToSet';
+    if (!adding && method!=='createNewStickerSet') throw Error('unexpected API call');
+    if (!adding) sets.set(p.name,{owner:p.user_id,stickers:[]});
+    const set=sets.get(p.name);
+    if (set.owner!==p.user_id) throw Error('wrong owner');
+    const item=adding?p.sticker:p.stickers[0];
+    set.stickers.push({...sticker(item.sticker.slice(4)),file_id:'set-'+item.sticker});
+    return true;
+  }};
+  installSocial({bot:{command:(k,f)=>commands[k]=f},state:{},packState:db,dirty(){},flush(){},
+    args:ctx=>ctx.arg,isAdmin:async ctx=>ctx.from.id===1,cooldown:()=>0,
+    imageRef:()=>({fileId:'fake'}),studio:{sticker:async()=>Buffer.from('fake')}});
+  const run=async(id,chat,arg,reply,action='pack')=>{
+    const messages=[];
+    const ctx={chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id},arg,telegram,
+      botInfo:{username:'Example_bot'},message:{reply_to_message:reply},
+      reply:async text=>messages.push(text),replyWithSticker:async()=>({message_id:7,sticker:sticker(++next)})};
+    await commands[action](ctx);
+    return messages.join(' ');
+  };
+  return {run,calls,sets,db,sticker,telegram};
+}
+
+test('personal packs wait for first sticker, use Telegram identifiers and delete only a verified member',async()=>{
+  const {run,calls,db,sticker,sets}=packHarness();
+  const reply={sticker:sticker(1)};
+  await run(9,9,'create Мемы');
+  assert.equal(calls.length,0);
+  await run(9,9,'add',{...reply,has_protected_content:true});
+  await run(9,9,'add text',reply);
+  assert.equal(calls.length,0);
+  assert.match(await run(9,9,'add 🔥',reply),/t.me\/addstickers/);
+  const name=db.u9.packs[0].name;
+  assert.match(name,/^jp[a-f0-9]+_by_Example_bot$/);
+  assert.deepEqual(calls[0].p.stickers,[{sticker:'file1',format:'static',emoji_list:['🔥']}]);
+  assert.match(await run(9,9,'add',reply),/уже есть/);
+  await run(9,9,'remove',reply);
+  assert.equal(sets.get(name).stickers.length,1);
+  await run(9,9,'add',{sticker:{...sticker(2),is_video:true}});
+  assert.equal(calls.at(-1).p.sticker.format,'video');
+  await run(9,9,'remove',{sticker:sticker(3)});
+  assert.equal(sets.get(name).stickers.length,2);
+  await run(9,9,'remove',reply);
+  assert.equal(calls.at(-1).p.sticker,'set-file1');
+  assert.equal(sets.get(name).stickers.length,1);
+  await run(9,9,'create Второй');
+  await run(9,9,'select 1');
+  assert.match(await run(9,9,'list'),/✅ 1. Мемы/);
+  assert.doesNotMatch(await run(8,8,'list'),/Мемы/);
+});
+
+test('group admin controls, member additions and simultaneous creation retain the owner',async()=>{
+  const {run,calls,db,sticker}=packHarness();
+  for(const cmd of ['create Нет','auto on','select 1','remove'])
+    assert.match(await run(2,-10,cmd),/администраторы/);
+  await run(1,-10,'group create Общий');
+  await Promise.all([2,3].map(id=>run(id,-10,'add',{sticker:sticker(id)})));
+  assert.equal(calls.filter(c=>c.method==='createNewStickerSet').length,1);
+  assert.equal(calls.at(-1).p.user_id,1);
+  assert.equal(db['g-10'].packs[0].ready,true);
+  assert.doesNotMatch(await run(1,-11,'list'),/Общий/);
+});
+
+test('auto adds only requested sticker outputs, scoped by user and chat, and isolates Telegram errors',async()=>{
+  const {run,calls,db,telegram,sets}=packHarness();
+  const make=(user,chat)=>run(user,chat,'',{photo:[{}]},'sticker');
+  await run(2,2,'create Личный');
+  await run(2,2,'auto on');
+  await run(1,-10,'create Общий');
+  await make(2,-10);
+  assert.equal(calls.length,0);
+  await run(2,-10,'personal auto on');
+  await run(1,-10,'auto on');
+  const notice=await make(2,-10);
+  const personal=db.u2.packs[0].name,group=db['g-10'].packs[0].name;
+  assert.ok(notice.includes(group) && !notice.includes(personal));
+  await make(3,-10);
+  await make(2,-11);
+  assert.equal(sets.get(personal).stickers.length,1);
+  assert.equal(sets.get(group).stickers.length,2);
+  await run(1,-10,'auto off');
+  await make(2,-10);
+  assert.equal(sets.get(personal).stickers.length,2);
+  assert.equal(sets.get(group).stickers.length,2);
+  await run(1,-10,'auto on');
+  const api=telegram.callApi;
+  telegram.callApi=(m,p)=>{if(p.name===personal) throw Error('network');return api(m,p);};
+  assert.match(await make(2,-10),/Личный набор/);
+  assert.equal(sets.get(group).stickers.length,3);
 });

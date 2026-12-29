@@ -94,7 +94,7 @@ function voiceChance(arg) {
   if (/^\d{1,3}%?$/.test(arg) && parseInt(arg,10) <= 100) return parseInt(arg,10);
   return null;
 }
-function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask, persona, feed, studio, loadMedia, imageRef }) {
+function installSocial({ bot, state, packState={}, dirty, flush, args, isAdmin, cooldown, ask, persona, feed, studio, loadMedia, imageRef }) {
   function room(id) {
     return state[id] ||= { people:{} };
   }
@@ -325,6 +325,8 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     const png = await studio.quote(ctx,msg,name,text);
     return ctx.replyWithPhoto({source:png,filename:'quote.png'},{reply_to_message_id:msg.message_id});
   });
+  const packs=require('./packs').makePacks(packState,persist,isAdmin);
+  register('pack',async(ctx,arg)=>packs.handle(ctx,arg));
   register('sticker',async ctx=>{
     const msg = ctx.message.reply_to_message;
     const ref = imageRef(msg);
@@ -332,7 +334,10 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     if ((!ref && !clip) || msg?.has_protected_content) return ctx.reply('Ответь /sticker на фото, видео или кружок.');
     slow(ctx,'sticker:'+ctx.from.id,8000);
     const data = await studio.sticker(ctx,clip || {file_id:ref.fileId,file_size:ref.size},!!clip);
-    return ctx.replyWithSticker({source:data,filename:'sticker.webp'},{reply_to_message_id:msg.message_id});
+    const sent=await ctx.replyWithSticker({source:data,filename:'sticker.webp'},{reply_to_message_id:msg.message_id});
+    const notice=await packs.automatic(ctx,sent.sticker);
+    if (notice) await ctx.reply(notice,{reply_to_message_id:sent.message_id,link_preview_options:{is_disabled:true}});
+    return sent;
   });
   register('dub',async(ctx,arg,p)=>{
     if (isVoiceControl(arg)) return voiceControl(ctx,arg,p,'dub');

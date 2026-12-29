@@ -2546,6 +2546,7 @@ function buildHelpText() {
     '/voice и /dub — auto, male, female, test, list, effects on или off',
     '/voice on, off, always или 50 — частота, /voice lang — языки',
     '/quote — карточка цитаты в ответ на сообщение',
+    '/pack — личные и групповые стикерпаки, /pack help — команды',
     '/sticker — стикер в ответ на фото или видео',
     '/dub — озвучить видео, /dub en — разово, /dub lang — языки',
 
@@ -3067,6 +3068,7 @@ const STATE_SAVE_DELAY = 5000;
 // Настройки по чатам: { [chatId]: { spontEnabled, spontChance } }
 let chatSettings = {};
 const socialState = {};
+const packState = {};
 let stateDirty = false;
 let stateTimer = null;
 
@@ -3084,7 +3086,7 @@ function flushState() {
       chatFeed: Object.fromEntries(chatFeed),
       portraitMessages: Object.fromEntries(portraitMessages),
       chatSettings,
-      socialState
+      socialState, packState
     };
 
     const tempFile = STATE_FILE + '.tmp';
@@ -3132,6 +3134,7 @@ function loadState() {
     }
     chatSettings = state.chatSettings || {};
     Object.assign(socialState, state.socialState || {});
+    Object.assign(packState, state.packState || {});
   } catch (error) {
     console.error('Ошибка загрузки состояния:', error);
   }
@@ -3181,7 +3184,7 @@ bot.command('hardreset', async ctx => {
 });
 
 const social = require('./social').installSocial({
-  bot, state: socialState, feed: chatFeed, dirty: markStateDirty, flush: flushState,
+  bot, state: socialState, packState, feed: chatFeed, dirty: markStateDirty, flush: flushState,
   args: getCommandArgs, isAdmin, cooldown: checkCooldown,
   persona: id => histories.get(id)?.personality || DEFAULT_PERSONALITY,
   studio: require('./studio'), imageRef: extractImageRef, loadMedia,
@@ -5316,6 +5319,7 @@ async function main() {
       { command: 'roast', description: 'Дружеская прожарка по согласию' },
       { command: 'news', description: 'Газета группы' },
       { command: 'quote', description: 'Карточка цитаты' },
+      { command: 'pack', description: 'Стикерпаки и автодобавление' },
       { command: 'sticker', description: 'Стикер из фото или видео' },
       { command: 'dub', description: 'Новая озвучка видео' },
       { command: 'voice', description: 'Голосовые ответы персонажа' },
