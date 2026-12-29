@@ -17,28 +17,15 @@ jobs:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: node --check index.js && npm test
-      - name: Validate CPU synthesis with a short public test phrase
+      - name: Check standalone Russian Piper
         run: |
-          npm install --ignore-scripts --no-audit --no-fund --save-exact onnxruntime-node@1.17.3
-          node -e "for(const [k,v] of Object.entries(require('./package-lock.json').packages))if(k&&/onnxruntime|chownr|fs-minipass|minipass|minizlib|tar$|yallist/.test(k))console.log('LOCKDATA',JSON.stringify([k,v]))"
+          curl -fsSL https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz -o piper.tgz
+          sha256sum piper.tgz
+          tar xzf piper.tgz
+          du -sh piper
           curl -fsSL 'https://huggingface.co/IhorShevchuk/piper1-voices-fp16-quantized/resolve/1455883dac179e571c6508ac288944ef5e6b716d/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.int8.onnx' -o dmitri.onnx
           echo 'a7781248fb98fbbe304d23ca50aecfabea5b217aea43034216982ac6a9288d1d  dmitri.onnx' | sha256sum -c
           curl -fsSL 'https://huggingface.co/IhorShevchuk/piper1-voices-fp16-quantized/resolve/1455883dac179e571c6508ac288944ef5e6b716d/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json' -o dmitri.json
           sha256sum dmitri.json
-          MALLOC_ARENA_MAX=2 node --input-type=module <<'JS'
-          import load from '@echogarden/espeak-ng-emscripten';
-          import * as ort from 'onnxruntime-node';
-          import fs from 'node:fs';
-          const m=await load(), e=await new m.eSpeakNGWorker();
-          e.set_voice('ru');
-          const phonemes=String(e.synthesize_ipa('Добрый день!').ipa).replaceAll('_','').trim().replace(/\s+/g,' ')+'.';
-          const map=JSON.parse(fs.readFileSync('dmitri.json')).phoneme_id_map;
-          const ids=[...map['^'],...map['_']];
-          for(const p of phonemes.normalize('NFD'))if(map[p])ids.push(...map[p],...map['_']);
-          ids.push(...map['$']);
-          console.log('MEM',process.memoryUsage());const s=await ort.InferenceSession.create('dmitri.onnx',{intraOpNumThreads:1,interOpNumThreads:1,enableCpuMemArena:false,enableMemPattern:false,graphOptimizationLevel:'disabled'});
-          console.log('MEM',process.memoryUsage());console.log('INPUTS',s.inputNames,phonemes,ids.length);
-          const input=new ort.Tensor('int64',BigInt64Array.from(ids,BigInt),[1,ids.length]);
-          for(let i=0;i<4;i++){const res=await s.run({input,input_lengths:new ort.Tensor('int64',BigInt64Array.of(BigInt(ids.length)),[1]),scales:new ort.Tensor('float32',Float32Array.of(.667,1,.8),[3])});
-          console.log('SYNTH',res.output.data.length,process.resourceUsage().maxRSS);}
-          JS
+          printf 'Добрый день!\nСегодня мы проверяем звук.\nИ слушаем короткую историю про весёлого кота.\n' | MALLOC_ARENA_MAX=2 /usr/bin/time -v ./piper/piper -m dmitri.onnx -c dmitri.json --output_raw > speech.raw
+          wc -c speech.raw
