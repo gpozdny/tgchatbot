@@ -309,6 +309,11 @@ function providerKey(provider) {
 // Tries the providers in the order of AI_PROVIDERS and returns the first answer.
 // Every provider has its own pause after a limit or an error, so when the main
 // model's limit is restored it is used again on the next request.
+const { withAction } = require('./chat-action');
+function typingCompletion(ctx, params) {
+  return withAction(ctx, 'typing', () => aiCompletion(params));
+}
+
 async function aiCompletion(rawParams) {
   // needsVision is our own flag and must not be sent to the API.
   // Image requests only go to vision-capable providers; vision-only
@@ -1083,7 +1088,7 @@ async function commentChannelPost(ctx, messages, key) {
   const history = histories.get(ctx.chat.id);
   const character = characters[history?.personality] || characters[DEFAULT_PERSONALITY];
   const limit = getAnswerLimit(ctx.chat.id);
-  const completion = await aiCompletion({
+  const completion = await typingCompletion(ctx, {
     needsVision,
     messages: [
       {role:'system', content: `${BASE_SYSTEM_PROMPT}\n\n${BOT_IDENTITY_PROMPT}\n\n` +
@@ -1727,7 +1732,7 @@ bot.command('portrait', async (ctx) => {
       .map((message, index) => `${index + 1}. ${message}`)
       .join('\n');
 
-    const completion = await aiCompletion({
+    const completion = await typingCompletion(ctx, {
       model: MODEL,
       messages: [
         {
@@ -3584,7 +3589,7 @@ bot.command('set', async (ctx) => {
   let parsed;
 
   try {
-    const completion = await aiCompletion({
+    const completion = await typingCompletion(ctx, {
       model: MODEL,
       messages: [
         { role: 'system', content: buildSettingsPrompt(ctx.chat.id, isPrivate) },
@@ -4015,7 +4020,7 @@ async function routeNaturalCommand(ctx, text) {
   let route;
 
   try {
-    const completion = await aiCompletion({
+    const completion = await typingCompletion(ctx, {
       model: MODEL,
       messages: [
         { role: 'system', content: buildRouterPrompt() },
@@ -4284,7 +4289,7 @@ bot.on('text', async (ctx, next) => {
       'но свой ответ пиши без префикса "Имя:".';
 
   try {
-    const completion = await aiCompletion({
+    const completion = await typingCompletion(ctx, {
       model: MODEL,
       messages: [
         {
@@ -4839,7 +4844,7 @@ bot.command('tldr', async (ctx) => {
   const conversation = messages.map((m) => `${m.name}: ${m.text}`).join('\n');
 
   try {
-    const completion = await aiCompletion({
+    const completion = await typingCompletion(ctx, {
       model: MODEL,
       messages: [
         {
@@ -5108,15 +5113,13 @@ async function answerAboutMedia(ctx, ref, caption) {
     return;
   }
 
-  ctx.sendChatAction('typing').catch(() => {});
-
   let images, media;
   try {
     if (ref.file) {
-      media = await loadMedia(ctx, ref, caption);
+      media = await withAction(ctx, 'typing', () => loadMedia(ctx, ref, caption));
       images = mediaImages(media);
     } else {
-      images = mediaImages({ image: await fetchImageDataUrl(ctx, ref) });
+      images = mediaImages({ image: await withAction(ctx, 'typing', () => fetchImageDataUrl(ctx, ref)) });
     }
   } catch (error) {
     if (error.code === 'NO_SPEECH') return ctx.reply('Не разобрал речь. Попробуй записать ещё раз поближе к микрофону.');
@@ -5181,7 +5184,7 @@ async function answerAboutMedia(ctx, ref, caption) {
     'истории это прошлые картинки: самих изображений ты уже не видишь. Пометки [стикер] тоже не содержат изображения.';
 
   try {
-    const completion = await aiCompletion({
+    const completion = await typingCompletion(ctx, {
       needsVision: images.length > 0,
       model: MODEL,
       messages: [

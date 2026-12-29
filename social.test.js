@@ -110,17 +110,20 @@ test('bot middleware dispatches the new commands and restores settings', async()
   }
   try{
     let app=boot();
+    const actions=[];
     async function run(text,chat=123,user=15,status='administrator'){
       const replies=[];
       const message={text,entities:text.startsWith('/') ? [{type:'bot_command',offset:0,length:text.split(' ')[0].length}] : [],
         message_id:1,chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id:user,first_name:'user'}};
       const ctx=new Context({message},{getChatMember:async()=>({status})},{id:99,username:'testbot'});
+      ctx.sendChatAction=async action=>actions.push(action);
       ctx.reply=async t=>replies.push(t);
       await app.dispatch(ctx,async()=>{});
       assert.ok(replies.every(x=>x.length<=4096));
       return replies.join('\n');
     }
     assert.equal(await run('Жопик Попик расскажи шутку',-555),'Тестовая шутка');
+    assert.ok(actions.includes('typing'));
     const help=await run('/help');
     for(const cmd of app.commands) assert.ok(help.includes('/'+cmd),cmd);
     for(const cmd of ['memory','mood','relationship','detect','roast','news','quote','sticker','dub','voice']){
@@ -179,7 +182,7 @@ test('three direct insults, an apology, neutral contexts and decay',()=>{
   }
 });
 test('dub language is per member, overrides are temporary, group voice is admin-only',async()=>{
-  const commands={},state={},seen=[];
+  const commands={},state={},seen=[],actions=[];
   const app=installSocial({bot:{command:(k,f)=>commands[k]=f},state,dirty(){},flush(){},
     args:ctx=>ctx.arg,isAdmin:async ctx=>ctx.from.id===1,cooldown:()=>0,persona:()=> 'anime',
     ask:async(id,task,text)=>{seen.push(task);return 'Hallo';},
@@ -188,6 +191,7 @@ test('dub language is per member, overrides are temporary, group voice is admin-
   const ctx={chat:{id:-2,type:'supergroup'},from:{id:1},message:{reply_to_message:{message_id:4,video_note:{duration:6}}},
     reply:async t=>t,replyWithVideo:async (v,e)=>e.caption,replyWithVoice:async()=> 'audio'};
   const run=(cmd,arg,id=1)=>commands[cmd]({...ctx,arg,from:{id}});
+  ctx.sendChatAction=async a=>actions.push(a);
   await run('voice','female',2);
   assert.equal(state[-2].voiceGender,undefined);
   await run('voice','женский');
@@ -210,6 +214,7 @@ test('dub language is per member, overrides are temporary, group voice is admin-
   await run('voice','always');
   assert.equal(await app.reply(ctx,'привет'),'audio');
   assert.equal(seen.at(-1),'pl');
+  assert.deepEqual(actions,['record_voice','record_voice']);
 });
 test('speech is paced without speedup or splitting words',async()=>{
   assert.equal(studio.diction('Видео в Telegram!!!'),'Видео в Телеграм!');
@@ -238,4 +243,24 @@ test('female speech uses Edge and never swaps to male on failure',async t=>{
     assert.equal(output.audio.length,44100);
     await assert.rejects(studio.narration('Проверка','default','ru',3,true,'female'),{code:'FEMALE_UNAVAILABLE'});
   } finally { process.env.EDGE_TTS_DISABLED=disabled; }
+});
+
+test('chat actions refresh only while working and tolerate Telegram failures',async t=>{
+  const {withAction}=require('./chat-action');
+  const sent=[];
+  const ctx={chat:{id:-42},message:{is_topic_message:true,message_thread_id:7},
+    sendChatAction:async(a,opts)=>sent.push([a,opts.message_thread_id])};
+  t.mock.timers.enable({apis:['setInterval']});
+  await assert.rejects(withAction(ctx,'typing',async()=>{
+    await Promise.resolve();
+    t.mock.timers.tick(4000);
+    await Promise.resolve();
+    await withAction(ctx,'record_voice',async()=>42);
+    throw new Error('test failure');
+  }),/test failure/);
+  assert.deepEqual(sent,[['typing',7],['typing',7],['record_voice',7],['typing',7]]);
+  t.mock.timers.tick(8000);
+  assert.equal(sent.length,4);
+  ctx.sendChatAction=async()=>{throw new Error('unavailable')};
+  assert.equal(await withAction(ctx,'typing',async()=>42),42);
 });

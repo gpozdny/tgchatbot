@@ -1,4 +1,5 @@
 'use strict';
+const {withAction}=require('./chat-action');
 
 const clamp = n => Math.max(0, Math.min(100, Math.round(n)));
 const hour = 3600000;
@@ -192,7 +193,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     slow(ctx,'roast:'+ctx.chat.id+':'+id,60000);
     const samples = target.samples;
     const consent = target.consent;
-    const text = await ask(ctx.chat.id,'Сделай дружескую прожарку автора этих реплик в 2–3 фразах. Шути о стиле и темах, без внешности, личных данных, травли и домыслов.',samples);
+    const text = await withAction(ctx,'typing',()=>ask(ctx.chat.id,'Сделай дружескую прожарку автора этих реплик в 2–3 фразах. Шути о стиле и темах, без внешности, личных данных, травли и домыслов.',samples));
     if (target.roast && target.consent === consent) return ctx.reply('🔥 ' + text);
   });
 
@@ -211,7 +212,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       return ctx.reply(r.daily ? '📰 Выпуск в 21:00 МСК по последним 40 сообщениям за сутки, если их хотя бы три.' : 'Автовыпуски выключены.');
     }
     slow(ctx,'news:'+ctx.chat.id,30000);
-    return ctx.reply(await digest(ctx.chat.id) || 'Нужно хотя бы три сообщения для выпуска.');
+    return ctx.reply(await withAction(ctx,'typing',()=>digest(ctx.chat.id)) || 'Нужно хотя бы три сообщения для выпуска.');
   });
   async function publish(now = Date.now()) {
     const d = new Date(now+3*hour);
@@ -269,9 +270,11 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     const id = ctx.chat.id;
     if (ctx.from && !ctx.from.is_bot && Math.random()*100 < (state[id]?.voice || 0)) {
       try {
-        const lang=state[id].voiceLang || 'ru';
-        const spoken=lang==='ru' ? text : await translate(id,text,lang);
-        const voice = await studio.voice(spoken,persona(id),lang,state[id].voiceGender);
+        const voice = await withAction(ctx,'record_voice',async()=>{
+          const lang=state[id].voiceLang || 'ru';
+          const spoken=lang==='ru' ? text : await translate(id,text,lang);
+          return studio.voice(spoken,persona(id),lang,state[id].voiceGender);
+        });
         return await ctx.replyWithVoice({source:voice,filename:'reply.ogg'},extra);
       } catch (e) { console.warn('Voice fallback',e.code || e.status || e.name); }
     }
@@ -325,12 +328,12 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     slow(ctx,'dub:'+ctx.from.id,45000);
     const id=ctx.chat.id;
     let caption='';
-    const data=await studio.dub(ctx,file,persona(id),async()=>{
+    const data=await withAction(ctx,'record_voice',()=>studio.dub(ctx,file,persona(id),async()=>{
       if (custom) return lang==='ru' && !explicit ? custom : translate(id,custom,lang);
       const media=await loadMedia(ctx,{file,video:true},'Опиши сюжет для смешной переозвучки');
       return ask(id,'Придумай смешную альтернативную озвучку. Язык: '+languages[lang]+
         '. Только слова диктора. Пиши числа словами. Короткие законченные фразы, без ремарок, эмодзи и сокращений. Не больше '+limit+' слов всего.',media.text,media);
-    },{lang,gender:p.dubGender,custom:!!custom,onText:text=>{caption=text;}});
+    },{lang,gender:p.dubGender,custom:!!custom,onText:text=>{caption=text;}}));
     return ctx.replyWithVideo({source:data,filename:'dub.mp4'},{caption,supports_streaming:true,reply_to_message_id:msg.message_id});
   });
   return { track, context, reply, publish };
