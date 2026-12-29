@@ -438,3 +438,17 @@ Keep `.env`, `data/` and `node_modules/` out of uploads and commits. Runtime dat
 ## License
 
 `package.json` currently declares ISC. No standalone `LICENSE` file is included in the project.
+## Personality and creative commands
+
+Each chat has its own mood and each member has a separate relationship score. These are game mechanics. Recent activity, questions, thanks and sharp remarks change the tone. Mood gradually returns to neutral. The new data is stored in the socialState section of data/state.json.
+
+- /mood and /relationship show current values.
+- /memory on enables preference capture for the author in this chat. /memory add followed by a fact, /memory del 1, /memory clear and /memory off manage up to 12 items. Off erases this feature's facts. The list and replies are visible in the chat. The existing chat feed and conversation history are separate.
+- /detect on compares simple opposite first-person statements about the same topic. It keeps up to 30 statements and links to the earlier message when possible. /detect off clears them.
+- /roast on opts into friendly jokes based on up to 12 subsequent messages. Use /roast @username or reply with /roast. /roast off revokes consent and clears the sample.
+- /news summarizes the recent group feed. Admins can use /news on or /news off for an opt-in 21:00 Moscow edition based on up to 40 recent messages from the last 24 hours.
+- Reply with /quote for a quote card or /sticker for a static sticker from an image or the middle of a clip.
+- Reply to a video or round message (up to 60 seconds and 20 MiB) with /dub for a generated comic voice-over, or add your own script. Long scripts may be cut to fit.
+- /voice on (20%), /voice 50, /voice always and /voice off control AI voice replies, initially disabled. Group admins manage this for the group. Local Russian eSpeak NG synthesizes character-specific rate, pitch and inflection. No cloning. Audio falls back to text if the encoder is unavailable or busy.
+
+Media tools need FFmpeg. For low-memory hosts, one creative media job runs at a time. The existing AI providers process the text for news, roasts and generated dub scripts. Voice synthesis, quote rendering and sticker conversion use local libraries.
