@@ -2532,6 +2532,7 @@ function buildHelpText() {
 
     '\n✨ Характер и общение',
     '/memory on, off — запоминать предпочтения или стереть их',
+    '/hardreset — вернуть настройки чата по умолчанию с подтверждением',
     '/mood — настроение бота',
     '/relationship — наши отношения',
     '/detect on, off — сравнивать твои высказывания',
@@ -3131,6 +3132,47 @@ function loadState() {
 }
 
 loadState();
+
+const resetRequests = new Map();
+bot.command('hardreset', async ctx => {
+  const id = ctx.chat.id;
+  if (!ctx.from || ctx.from.is_bot || ctx.message.sender_chat ||
+      (ctx.chat.type !== 'private' && !(await isAdmin(ctx)))) {
+    return ctx.reply('Сброс доступен только администратору от своего имени.');
+  }
+  const key = id + '/' + ctx.from.id;
+  const arg = getCommandArgs(ctx);
+  const now = Date.now();
+  for (const [k, item] of resetRequests) if (item.until <= now) resetRequests.delete(k);
+  if (!arg) {
+    const code = String(require('node:crypto').randomInt(100000,1000000));
+    resetRequests.set(key, { code, until: now + 60000 });
+    return ctx.reply('Сбросить настройки этого чата, включая персонажа, настроение, стиль, частоту ответов, голос, автокомментарии и новости? ' +
+      'История, память, отношения, REP и личные настройки сохранятся.\n' +
+      'Для подтверждения отправь в течение минуты\n/hardreset ' + code + '\nОтмена — /hardreset cancel');
+  }
+  const pending = resetRequests.get(key);
+  resetRequests.delete(key);
+  if (arg === 'cancel') return ctx.reply('Сброс отменён.');
+  if (!pending || pending.code !== arg) return ctx.reply('Код неверный или устарел. Начни заново с /hardreset.');
+
+  if (chatSettings[id]) chatSettings[id].autoCommentEnabled = false;
+  delete chatSettings[id];
+  nextSpontaneousAt.delete(id);
+  forcedSpontaneous.delete(id);
+  botChatState.delete(id);
+  const history = histories.get(id);
+  if (history) history.personality = DEFAULT_PERSONALITY;
+  const room = socialState[id];
+  if (room) {
+    room.daily = false;
+    for (const field of ['attempt','sent','voice','voiceLang','mood']) delete room[field];
+  }
+  markStateDirty();
+  flushState();
+  return ctx.reply(stateDirty ? 'Настройки сброшены, но сохранить их на диск не удалось.' :
+    'Настройки этого чата сброшены. История, память и REP сохранены.');
+});
 
 const social = require('./social').installSocial({
   bot, state: socialState, feed: chatFeed, dirty: markStateDirty, flush: flushState,
@@ -5263,6 +5305,7 @@ async function main() {
   try {
     await bot.telegram.setMyCommands([
       { command: 'memory', description: 'Личные факты и предпочтения' },
+      { command: 'hardreset', description: 'Сброс настроек чата с подтверждением' },
       { command: 'mood', description: 'Настроение и энергия бота' },
       { command: 'relationship', description: 'Как бот к тебе относится' },
       { command: 'detect', description: 'Детектор противоречий' },

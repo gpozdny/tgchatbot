@@ -1,7 +1,16 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {observe,installSocial,mood,voiceChance,claim}=require('./social');
+if (process.env.PIPER_TEST !== '1') process.env.PIPER_DISABLED='1';
 const studio=require('./studio');
+test('Piper keeps words intact and bounds the size of speech segments',()=>{
+  const {phrases}=require('./neural');
+  const text='Сегодня мы проверяем звук и слушаем короткую историю про весёлого кота.';
+  const lines=phrases(text).trim().split('\n');
+  assert.equal(lines.join(' '),text);
+  assert.ok(lines.every(line=>line.length<=23));
+  assert.throws(()=>phrases('1'.repeat(100)),/Long token/);
+});
 const {execFileSync}=require('node:child_process');
 const {ffmpegPath}=require('./video-frames');
 test('preferences, consent, mood decay, contradiction and chat privacy',()=>{
@@ -82,17 +91,17 @@ test('bot middleware dispatches the new commands and restores settings', async()
       process:{env:{BOT_TOKEN:'fake',GROQ_API_KEY:'fake',OPENROUTER_API_KEY:'fake'}},
       __dirname:dir,console,setInterval:()=>({unref(){}}),setTimeout:()=>({unref(){}}),clearTimeout,Buffer,URL};
     vm.runInNewContext(source+
-      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};globalThis.dispatch=bot.middleware();globalThis.commands=Array.from(commandHandlers.keys());',
+      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};globalThis.dispatch=bot.middleware();globalThis.requests=resetRequests;globalThis.commands=Array.from(commandHandlers.keys());',
       sandbox);
     return sandbox;
   }
   try{
     let app=boot();
-    async function run(text){
+    async function run(text,chat=123,user=15,status='administrator'){
       const replies=[];
       const message={text,entities:[{type:'bot_command',offset:0,length:text.split(' ')[0].length}],
-        message_id:1,chat:{id:123,type:'private'},from:{id:15,first_name:'user'}};
-      const ctx=new Context({message},{},{id:99,username:'testbot'});
+        message_id:1,chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id:user,first_name:'user'}};
+      const ctx=new Context({message},{getChatMember:async()=>({status})},{id:99,username:'testbot'});
       ctx.reply=async t=>replies.push(t);
       await app.dispatch(ctx,async()=>{});
       assert.ok(replies.every(x=>x.length<=4096));
@@ -110,6 +119,29 @@ test('bot middleware dispatches the new commands and restores settings', async()
     app=boot();
     assert.match(await run('/memory'),/Люблю осень/);
     assert.match(await run('/voice'),/37%/);
+    const start = async chat => (await run('/hardreset',chat)).match(/\/hardreset \d{6}/)[0];
+    const expired = await start();
+    app.requests.get('123/15').until=0;
+    assert.match(await run(expired),/устарел/);
+    const canceled = await start();
+    await run('/hardreset cancel');
+    assert.match(await run(canceled),/устарел/);
+    assert.match(await run('/hardreset',-1,15,'member'),/администратор/);
+    await run('/voice 52',-1);
+    const group = await start(-1);
+    assert.match(await run(group,-1,16),/устарел/);
+    assert.match(await run(group,-2),/устарел/);
+    assert.match(await run(group,-1,15,'member'),/администратор/);
+    assert.match(await run('/voice',-1),/52%/);
+    assert.match(await run(group,-1),/сброшены/);
+    assert.match(await run(group,-1),/устарел/);
+    app=boot();
+    assert.match(await run('/voice',-1),/ 0%/);
+    assert.match(await run('/voice'),/37%/);
+    await run(await start());
+    app=boot();
+    assert.match(await run('/voice'),/ 0%/);
+    assert.match(await run('/memory'),/Люблю осень/);
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
 
