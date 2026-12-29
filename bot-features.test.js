@@ -1,0 +1,78 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const axios = require('axios');
+const { parseFrequency, reservePost, freeModel, readMedia, mediaRef } = require('./bot-features');
+
+test('only free OpenRouter routes', () => {
+  assert.ok(freeModel('google/gemma-4-31b-it:free'));
+  assert.ok(freeModel('openrouter/free'));
+  for (const id of ['', 'openai/gpt-oss-120b', 'a/b:free:online', 'a/b,c/d:free']) {
+    assert.ok(!freeModel(id));
+  }
+});
+
+test('frequency command limits', () => {
+  assert.deepEqual(parseFrequency('30%'), { chance: 30 });
+  assert.deepEqual(parseFrequency('chance 0'), { chance: 0 });
+  assert.deepEqual(parseFrequency('every 3'), { every: 3 });
+  for (const arg of ['101%', '-1%', 'every 0', 'every 1001', 'every 1.5']) {
+    assert.equal(parseFrequency(arg), null);
+  }
+});
+
+test('albums count once, even after restart', () => {
+  const state = { autoCommentFrequency: { every: 2 } };
+  assert.equal(reservePost(state, 'album:1'), false);
+  assert.equal(reservePost(state, 'album:1'), false);
+  const restored = JSON.parse(JSON.stringify(state));
+  assert.equal(reservePost(restored, 'album:2'), true);
+  assert.equal(reservePost(restored, 'album:2'), false);
+});
+
+test('percentage cutoff and default', () => {
+  const state = { autoCommentFrequency: { chance: 30 } };
+  assert.ok(reservePost({}, 'a'));
+  assert.ok(reservePost(state, 'a', () => 0.29));
+  assert.ok(!reservePost(state, 'b', () => 0.30));
+});
+
+const ctx = { telegram: { getFileLink: async () => 'https://example.invalid/private' } };
+const video = mediaRef({ video_note: { file_id: 'v', thumbnail: { file_id: 't' } } });
+function mockMedia(t) {
+  t.mock.method(axios, 'get', async () => ({ data: Buffer.from('dummy') }));
+  return {
+    groq: { audio: { transcriptions: { create: async ({ file }) => ({ text: file.name }) } } },
+    fetchPreview: async () => 'data:image/jpeg;base64,AAAA'
+  };
+}
+test('voice goes to Whisper without video processing', async t => {
+  const result = await readMedia(ctx, mediaRef({voice:{}}), '', mockMedia(t));
+  assert.match(result.text, /voice.ogg/);
+  assert.ok(!result.image);
+});
+test('video without Google key uses speech and thumbnail', async t => {
+  const result = await readMedia(ctx, video, '', mockMedia(t));
+  assert.match(result.text, /video.mp4/);
+  assert.ok(result.image && result.notice);
+});
+test('Gemini quota triggers fallback even for silent clips', async t => {
+  const options = mockMedia(t);
+  t.mock.method(axios, 'post', async () => { throw { response: { status: 429 } }; });
+  options.groq.audio.transcriptions.create = async () => ({ text: '' });
+  const result = await readMedia(ctx, video, '', { ...options, googleKey: 'dummy' });
+  assert.ok(result.image);
+  assert.match(result.notice, /только превью/);
+});
+test('Gemini accepts bytes without Telegram URL', async t => {
+  const options = mockMedia(t);
+  t.mock.method(axios, 'post', async (url, body) => {
+    assert.ok(!JSON.stringify(body).includes('example.invalid'));
+    return { data: { candidates: [{content:{ parts:[{ text: 'Описание' }] }}] } };
+  });
+  const result = await readMedia(ctx, video, '', { ...options, googleKey: 'dummy' });
+  assert.match(result.text, /Описание/);
+  assert.ok(!result.notice);
+});
+test('oversize file rejected before download', async () => {
+  await assert.rejects(readMedia({}, mediaRef({video:{file_size: 22000000}}), '', {}), RangeError);
+});

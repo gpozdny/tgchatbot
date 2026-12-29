@@ -19,12 +19,14 @@ The bot's language is Russian. It supports photos and stickers, natural-language
 - **Mini-games and toys.** Rock, paper, scissors with REP bets, dice, 8-ball and a "choose for me" command.
 - **Psychological portrait.** `/portrait` generates a humorous profile of a user from their recent messages.
 - **Image generation.** `/draw` creates a picture from a text description (FLUX.1 schnell on Cloudflare Workers AI). Costs REP. Russian prompts are translated to English automatically for better results.
+- **Voice and video.** Send a Telegram voice message, video or round video (up to 20 MiB), or reply to one with a question. In groups mention the bot in the caption or question, or reply directly to the bot. Group voice messages without an explicit request are ignored. Selected channel posts are processed automatically when channel comments are enabled.
+- **Media providers.** Groq Whisper receives the media file for transcription. The chat model receives the transcript and, when available, a video thumbnail. With an optional `GEMINI_API_KEY`, videos up to 14 MiB go to Gemini 3.1 Flash-Lite first. If unavailable, the bot falls back to speech and thumbnail analysis. Use free-tier accounts without billing. OpenRouter routes are restricted to IDs ending in `:free` or `openrouter/free`. Groq and Gemini billing depends on account settings.
 - **Image recognition.** Send a photo (or an image as a file) and the bot looks at it and replies in character. In groups add the bot's name or an `@mention` to the caption, or reply to the bot with the photo. Stickers sent in private chats get a reply; in groups, send the sticker as a reply to the bot. You can also reply to any photo or sticker with a question and mention the bot. Static stickers are analyzed directly; animated and video stickers use their still thumbnail when available (motion is not analyzed). Uses vision-capable models only: Groq first, dedicated models from `VISION_MODEL` and `VISION_EXTRA_MODELS` next, then other configured vision-capable OpenRouter models. Each image request gets one attempt per model with a 45-second timeout; empty final answers trigger fallback. Images are limited to 3 MB. Pictures are never saved: only a text note stays in the memory.
 - **Meme generator.** `/meme` captions imgflip templates, including templates with three or four text fields.
 - **Utilities.** Weather, currency rates against the ruble, Bitcoin price and change, and web search.
 - **Commands in ordinary language.** Address the bot with a request such as «Жопик Попик, нарисуй кота» or «какая погода в Москве». It selects an existing command and keeps that command's REP costs, limits and permission checks.
 - **Per-chat settings.** Admins can use `/set` with a plain-language request to change the personality, answer length, style, spontaneous replies, bot-to-bot chat or natural-language commands.
-- **Channel comments.** `/autocomment on` enables one in-character comment per new post or album in the channel's linked discussion group. The feature is off by default and can be disabled with `/autocomment off`.
+- **Channel comments.** `/autocomment on` enables in-character comments on new posts or albums in the channel's linked discussion group. The feature is off by default and can be disabled with `/autocomment off`.
 - **Anti-spam.** Per-user cooldowns on AI replies, `/meme`, `/draw` and personality switches, plus a daily `/draw` limit.
 - **Persistence.** Reputation, conversation history, chat feed, portrait messages and per-chat settings survive restarts.
 - **Admin tools.** Add, remove or set a user's REP, configure spontaneous replies and bot-to-bot chat, debug commands, and `/status` to inspect the bot's models, limits and settings.
@@ -68,7 +70,8 @@ STATUS_SENDER_CHAT_IDS=
 
 # optional: override the fallback models
 # OPENROUTER_MODEL=google/gemma-4-31b-it:free
-# OPENROUTER_FALLBACK_MODEL=openai/gpt-oss-120b
+# OPENROUTER_FALLBACK_MODEL=
+# GEMINI_API_KEY=
 
 # /draw
 CF_ACCOUNT_ID=your_cloudflare_account_id
@@ -92,7 +95,7 @@ TAVILY_API_KEY=tvly-your_key
 | `OPENROUTER_API_KEY` | yes | OpenRouter API key, used for the fallback models |
 | `GROQ_EXTRA_MODELS` | no | Comma-separated extra Groq models tried after the main one. Default `openai/gpt-oss-120b,openai/gpt-oss-20b`. Empty value turns them off. |
 | `OPENROUTER_MODEL` | no | First fallback model. Default `google/gemma-4-31b-it:free` |
-| `OPENROUTER_FALLBACK_MODEL` | no | Second fallback model. Default `openai/gpt-oss-120b` (text only) |
+| `OPENROUTER_FALLBACK_MODEL` | no | Optional free fallback. Disabled by default |
 | `OPENROUTER_FALLBACK_MODEL_2` | no | Third OpenRouter model, tried after `OPENROUTER_FALLBACK_MODEL`. |
 | `OPENROUTER_EXTRA_MODELS` | no | Comma-separated extra OpenRouter models. Default `nvidia/nemotron-3-ultra-550b-a55b:free,google/gemma-4-26b-a4b-it:free`. Empty value turns them off. |
 | `VISION_MODEL` | no | Preferred dedicated OpenRouter image model, tried after vision-capable Groq models and before other OpenRouter vision fallbacks. Must accept images. If also listed among text models, it can still serve text requests. |
@@ -128,7 +131,7 @@ All AI requests use `aiCompletion`: chat replies, image recognition, channel com
 
 1. Groq: `qwen/qwen3.8-27b`.
 2. Extra Groq models from `GROQ_EXTRA_MODELS`: by default `openai/gpt-oss-120b`, then `openai/gpt-oss-20b`.
-3. OpenRouter: `OPENROUTER_MODEL` (default `google/gemma-4-31b-it:free`), `OPENROUTER_FALLBACK_MODEL` (default `openai/gpt-oss-120b`), then optional `OPENROUTER_FALLBACK_MODEL_2`.
+3. OpenRouter: `OPENROUTER_MODEL` (default `google/gemma-4-31b-it:free`), optional `OPENROUTER_FALLBACK_MODEL`, then optional `OPENROUTER_FALLBACK_MODEL_2`.
 4. OpenRouter extras from `OPENROUTER_EXTRA_MODELS`: by default `nvidia/nemotron-3-ultra-550b-a55b:free`, then `google/gemma-4-26b-a4b-it:free`.
 
 Models added only through the dedicated vision lists are skipped for text requests. The application makes one attempt per Groq model and up to three per OpenRouter model; the client library's own retry defaults still apply to text requests.
@@ -158,7 +161,7 @@ Check `/status` for the last successful model, error, request counters and coold
 
 `/autocomment` shows the setting; `/autocomment off` disables it. It is off by default and uses the group's current personality and answer length. It only handles automatic forwards from the configured linked channel, not manual forwards or ordinary reader comments. It does not backfill old posts.
 
-Text, captions and polls are used as context. Photos are analyzed using the existing vision providers; albums receive one comment based on the collected captions and one available image. Video/audio contents are not transcribed or analyzed; for posts without accessible text or an image the bot gives a general reaction. Model or delivery failures are logged and may leave a post without a comment; there is no automatic retry queue. Each comment consumes AI quota.
+Text, captions and polls are used as context. Photos are analyzed using the existing vision providers; albums receive one comment based on the collected captions and one available image. When no image is present the first supported voice message or video is processed as described above; for posts without accessible text or an image the bot gives a general reaction. Model or delivery failures are logged and may leave a post without a comment; there is no automatic retry queue. Each comment consumes AI quota.
 
 Settings and the most recent 500 completed post/album identifiers are saved in `data/state.json` to suppress duplicate deliveries across restarts. A crash between sending a comment and saving state can still cause a duplicate. Albums are collected for 1.5 seconds; an in-progress album can be interrupted by a restart.
 
@@ -293,6 +296,8 @@ A template can be given as a short name from `/memes`, a numeric imgflip templat
 | `/rep_remove @username 5 reason` | Remove REP |
 | `/rep_set @username 100 reason` | Set REP to an exact value |
 | `/set` | Show editable chat settings; `/set request` changes them using ordinary language. Group admins only; in private chat, owners from `ADMIN_IDS`. |
+| `/autocomment 30%` | Pick posts randomly (0–100%, default 100%). Also accepts `/autocomment chance 30` |
+| `/autocomment every 3` | Select every third post (1–1000). Albums count once. Changing frequency resets the counter without enabling comments. Skipped posts use no AI quota. |
 | `/autocomment` | Show the channel comment setting in the discussion group |
 | `/autocomment on` / `/autocomment off` | Enable or disable comments on new posts of the linked channel; group admins only |
 | `/spont` | Show the spontaneous reply settings of the chat |
