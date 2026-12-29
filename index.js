@@ -5212,6 +5212,7 @@ bot.catch((error) => {
 // ==================================================
 
 async function main() {
+  void require('./video-frames').checkVideoSupport();
   // Меню команд, которое Telegram показывает при вводе "/"
   try {
     await bot.telegram.setMyCommands([

@@ -1,12 +1,31 @@
 const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const execFile = require('node:util').promisify(require('node:child_process').execFile);
 
 function ffmpegPath() {
   if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
-  try { return require('ffmpeg-static') || 'ffmpeg'; }
-  catch { return 'ffmpeg'; }
+  try {
+    const binary = require('video-ffmpeg');
+    if (binary && existsSync(binary)) return binary;
+  } catch { /* Optional dependency, try system FFmpeg below. */ }
+  return 'ffmpeg';
+}
+
+// Verify the host can actually decode an MP4 and build a JPEG sheet.
+async function checkVideoSupport() {
+  try {
+    const { stdout } = await execFile(ffmpegPath(), [
+      '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:r=12:d=1',
+      '-threads', '1', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov',
+      '-f', 'mp4', 'pipe:1'
+    ], { encoding: 'buffer', timeout: 8000, windowsHide: true });
+    const result = await extractFrames(stdout, 1);
+    console.log('Video ready: FFmpeg MP4 -> JPEG, frames:', result.count);
+  } catch (error) {
+    console.warn('Video self-test failed:', error.code || error.signal || 'decoding failed');
+  }
 }
 
 function framePlan(seconds) {
@@ -57,4 +76,4 @@ async function extractFrames(bytes, duration) {
   }
 }
 
-module.exports = { extractFrames, framePlan, ffmpegPath };
+module.exports = { extractFrames, framePlan, ffmpegPath, checkVideoSupport };
