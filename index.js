@@ -182,7 +182,7 @@ function getAiErrorMessage(error) {
   if (typeof bodyMessage === 'object') {
     try {
       return JSON.stringify(bodyMessage);
-    } catch (_) {}
+    } catch (_) { }
   }
 
   return String(error.message || 'Unknown AI provider error');
@@ -218,8 +218,8 @@ function parseRetryDuration(value) {
       const unit = part[2].toLowerCase();
       const multiplier = unit === 'h' ? 3600000
         : unit === 'm' ? 60000
-        : unit === 's' ? 1000
-        : 1;
+          : unit === 's' ? 1000
+            : 1;
 
       return total + amount * multiplier;
     }, 0);
@@ -2712,11 +2712,24 @@ function getSpontSettings(chatId) {
   };
 }
 
+let ANSW_TIMEOUT_ID = null;
+let BOTS_ALLOW_ANSWER = true;
+
 function shouldInterject(ctx) {
   // Не отвечаем другим ботам (включая GroupAnonymousBot), чтобы не устроить
   // бесконечный диалог ботов. Сообщения "от лица чата" - живые админы,
   // но у них ctx.from всё равно служебный бот, поэтому их тоже пропускаем.
-  if (ctx.from.is_bot) return false;
+  //if (ctx.from.is_bot) return false;
+
+  if (ctx.from.is_bot && BOTS_ALLOW_ANSWER) {
+    if (ANSW_TIMEOUT_ID) {
+      return;
+    }
+
+    ANSW_TIMEOUT_ID = setTimeout(async () => {
+      ANSW_TIMEOUT_ID = null;
+    }, 3000)
+  }
 
   // Слишком короткие сообщения не трогаем: не за что зацепиться
   if (ctx.message.text.trim().length < 5) return false;
@@ -4095,7 +4108,7 @@ bot.on('text', async (ctx, next) => {
   if (fromBot && ctx.chat.type === 'private') return;
 
   // Сохраняем сообщения пользователя для портрета
-  if (ctx.from && !ctx.from.is_bot) {
+  if (ctx.from && (!ctx.from.is_bot && !BOTS_ALLOW_ANSWER)) {
     const key = `${ctx.chat.id}:${ctx.from.id}`;
 
     if (!portraitMessages.has(key)) {
@@ -4288,8 +4301,8 @@ bot.on('text', async (ctx, next) => {
   const groupNote = isPrivate
     ? ''
     : '\n\nФОРМАТ ЧАТА: это групповой чат. Реплики участников приходят в формате ' +
-      '"Имя: текст". Обращайся к людям по имени, когда это уместно, ' +
-      'но свой ответ пиши без префикса "Имя:".';
+    '"Имя: текст". Обращайся к людям по имени, когда это уместно, ' +
+    'но свой ответ пиши без префикса "Имя:".';
 
   try {
     const completion = await typingCompletion(ctx, {
@@ -4355,21 +4368,25 @@ bot.on('text', async (ctx, next) => {
   } catch (error) {
     console.error('AI error:', error.message);
 
-    // Не оставляем в истории вопрос без ответа, иначе при следующем запросе
-    // в модель уйдут два сообщения пользователя подряд
     if (chatHistory.messages[chatHistory.messages.length - 1] === userEntry) {
       chatHistory.messages.pop();
     }
 
-    // Спонтанным репликам и ответам ботам об ошибках в чат не пишем
-    if (spontaneous || fromBot) return;
-
-    // 429 = лимиты кончились у всех AI-провайдеров
-    if (error.status === 429 || String(error.message).includes('429')) {
-      return ctx.reply('⏳ Лимиты всех AI-провайдеров исчерпаны. Попробуй через минуту.');
+    // 429 = лимиты кончились у ОБЕИХ провайдеров
+    if (error.status === 429 || error.message.includes('429')) {
+      if (!spontaneous) {
+        await ctx.reply(
+          '⏳ Лимиты всех AI-провайдеров исчерпаны. Попробуй через минуту.'
+        );
+      }
+      return;
     }
 
-    return ctx.reply('❌ Ошибка при обращении к AI.');
+    if (!spontaneous) {
+      await ctx.reply(
+        '❌ Ошибка при обращении к AI.'
+      );
+    }
   }
 });
 
@@ -4388,22 +4405,22 @@ const IMGFLIP_PASSWORD = process.env.IMGFLIP_PASSWORD;
 // boxes - сколько текстовых полей у шаблона (если известно).
 // ID у success, doge и stonks не удалось сверить с живым списком.
 const MEME_TEMPLATES = {
-  drake:      { id: '181913649', title: 'Drake Hotline Bling', boxes: 2 },
+  drake: { id: '181913649', title: 'Drake Hotline Bling', boxes: 2 },
   distracted: { id: '112126428', title: 'Distracted Boyfriend', boxes: 3 },
-  buttons:    { id: '87743020',  title: 'Two Buttons', boxes: 3 },
-  change:     { id: '129242436', title: 'Change My Mind', boxes: 2 },
-  fine:       { id: '55311130',  title: 'This Is Fine', boxes: 2 },
-  disaster:   { id: '97984',     title: 'Disaster Girl', boxes: 2 },
-  fry:        { id: '61520',     title: 'Futurama Fry', boxes: 2 },
-  buzz:       { id: '91538330',  title: 'X, X Everywhere', boxes: 2 },
-  expanding:  { id: '93895088',  title: 'Expanding Brain', boxes: 4 },
-  trade:      { id: '309868304', title: 'Trade Offer', boxes: 3 },
-  panik:      { id: '226297822', title: 'Panik Kalm Panik', boxes: 3 },
-  spongebob:  { id: '102156234', title: 'Mocking Spongebob', boxes: 2 },
-  cheems:     { id: '247375501', title: 'Buff Doge vs. Cheems', boxes: 4 },
-  success:    { id: '61544',     title: 'Success Kid' },
-  doge:       { id: '8072285',   title: 'Doge' },
-  stonks:     { id: '259237855', title: 'Stonks' }
+  buttons: { id: '87743020', title: 'Two Buttons', boxes: 3 },
+  change: { id: '129242436', title: 'Change My Mind', boxes: 2 },
+  fine: { id: '55311130', title: 'This Is Fine', boxes: 2 },
+  disaster: { id: '97984', title: 'Disaster Girl', boxes: 2 },
+  fry: { id: '61520', title: 'Futurama Fry', boxes: 2 },
+  buzz: { id: '91538330', title: 'X, X Everywhere', boxes: 2 },
+  expanding: { id: '93895088', title: 'Expanding Brain', boxes: 4 },
+  trade: { id: '309868304', title: 'Trade Offer', boxes: 3 },
+  panik: { id: '226297822', title: 'Panik Kalm Panik', boxes: 3 },
+  spongebob: { id: '102156234', title: 'Mocking Spongebob', boxes: 2 },
+  cheems: { id: '247375501', title: 'Buff Doge vs. Cheems', boxes: 4 },
+  success: { id: '61544', title: 'Success Kid' },
+  doge: { id: '8072285', title: 'Doge' },
+  stonks: { id: '259237855', title: 'Stonks' }
 };
 
 const MEME_MAX_TEXTS = 8;
@@ -4750,7 +4767,7 @@ bot.command('give', async (ctx) => {
   const amount = Number(amountArg);
 
   if (
-    targetUser.is_bot ||
+    (targetUser.is_bot && !BOTS_ALLOW_ANSWER) ||
     targetUser.id === bot.botInfo?.id ||
     targetUser.id === TELEGRAM_SERVICE_USER_ID ||
     targetUser.id === GROUP_ANONYMOUS_BOT_ID
@@ -5356,7 +5373,7 @@ async function main() {
 
   bot.telegram.getMe()
     .then((info) => console.log(`✅ Бот @${info.username} запущен`))
-    .catch(() => {});
+    .catch(() => { });
 
   // Выставляем админам 9999 во всех известных группах
   for (const key of Object.keys(reputationData)) {
