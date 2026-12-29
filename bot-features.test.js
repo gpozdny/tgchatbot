@@ -1,7 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const axios = require('axios');
-const { parseFrequency, reservePost, freeModel, readMedia, mediaRef, voicePrompt, voiceAnswer } = require('./bot-features');
+const { parseFrequency, reservePost, freeModel, readMedia, mediaRef, mediaImages, voicePrompt, voiceAnswer } = require('./bot-features');
+const { extractFrames, framePlan, ffmpegPath } = require('./video-frames');
+const { execFileSync } = require('node:child_process');
 
 test('only free OpenRouter routes', () => {
   assert.ok(freeModel('google/gemma-4-31b-it:free'));
@@ -41,6 +43,7 @@ const video = mediaRef({ video_note: { file_id: 'v', thumbnail: { file_id: 't' }
 function mockMedia(t) {
   t.mock.method(axios, 'get', async () => ({ data: Buffer.from('dummy') }));
   return {
+    sampleVideo: async () => null,
     groq: { audio: { transcriptions: { create: async ({ file }) => ({ text: file.name }) } } },
     fetchPreview: async () => 'data:image/jpeg;base64,AAAA'
   };
@@ -72,10 +75,54 @@ test('empty speech is reported before asking the chat model', async t => {
   options.groq.audio.transcriptions.create = async () => ({ text: ' ' });
   await assert.rejects(readMedia(ctx, mediaRef({voice:{}}), '', options), { code: 'NO_SPEECH' });
 });
-test('video without Google key uses speech and thumbnail', async t => {
+test('video fallback uses speech and thumbnail if decoding fails', async t => {
   const result = await readMedia(ctx, video, '', mockMedia(t));
   assert.match(result.text, /video.mp4/);
   assert.ok(result.image && result.notice);
+});
+test('frame budgets fit up to three vision images', () => {
+  for (const [seconds, count] of [[1,12],[10,12],[11,24],[30,24],[31,36],[60,36],[61,48]]) {
+    const plan = framePlan(seconds);
+    assert.equal(plan.count, count);
+    assert.equal(plan.rows * 4 * plan.sheets, count);
+    assert.ok(plan.sheets <= 3);
+  }
+});
+test('circle uses all sheets with speech, without preview notice', async t => {
+  const options = mockMedia(t);
+  const images = ['first', 'second', 'last'];
+  options.sampleVideo = async () => ({ ...framePlan(45), seconds: 45, images });
+  const result = await readMedia(ctx, video, '', options);
+  assert.deepEqual(mediaImages(result).map(x => x.image_url.url), images);
+  assert.match(result.text, /video.mp4/);
+  assert.equal(result.notice, undefined);
+  options.groq.audio.transcriptions.create = async () => { throw new Error('No audio'); };
+  assert.deepEqual((await readMedia(ctx, video, '', options)).images, images);
+});
+test('FFmpeg samples beginning, middle and end of real MP4 files', async t => {
+  const binary = ffmpegPath();
+  const run = (args, input) => execFileSync(binary, ['-loglevel', 'error', ...args],
+    { input, windowsHide: true, timeout: 15000 });
+  try { run(['-version']); } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'EACCES') return t.skip('FFmpeg unavailable');
+    throw error;
+  }
+  for (const seconds of [2, 15, 45, 70]) {
+    const bytes = run(['-f', 'lavfi', '-i', 'color=white:s=64x48:r=12:d=' + seconds,
+      '-vf', 'fade=in:0:' + seconds * 12, '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov',
+      '-f', 'mp4', 'pipe:1']);
+    const result = await extractFrames(bytes, seconds);
+    assert.equal(result.images.length, framePlan(seconds).sheets);
+    const values = [];
+    for (const url of result.images) {
+      const pixels = run(['-i','pipe:0','-vf','scale=4:' + result.rows + ':flags=area',
+        '-pix_fmt','gray','-f','rawvideo','pipe:1'], Buffer.from(url.split(',')[1], 'base64'));
+      values.push(...pixels);
+    }
+    assert.equal(values.length, result.count);
+    assert.ok(values[0] < 30 && values.at(-1) > 160, values.join(','));
+    assert.ok(values.every((x, i) => !i || x >= values[i - 1] - 3), values.join(','));
+  }
 });
 test('Gemini quota triggers fallback even for silent clips', async t => {
   const options = mockMedia(t);

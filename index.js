@@ -5,7 +5,7 @@ const OpenAI = require('openai');
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
-const { freeModel, parseFrequency, frequencyLabel, reservePost, mediaRef, readMedia, voicePrompt, voiceAnswer } = require('./bot-features');
+const { freeModel, parseFrequency, frequencyLabel, reservePost, mediaRef, readMedia, mediaImages, voicePrompt, voiceAnswer } = require('./bot-features');
 
 // ==================================================
 // CONFIGURATION
@@ -1071,8 +1071,9 @@ async function commentChannelPost(ctx, messages, key) {
     try {
       const media = await loadMedia(ctx, clip, text);
       content[0].text = [text, media.text].filter(Boolean).join('\n');
-      if (media.image) {
-        content.push({ type: 'image_url', image_url: { url: media.image } });
+      const images = mediaImages(media);
+      if (images.length) {
+        content.push(...images);
         needsVision = true;
       }
     } catch {
@@ -5025,13 +5026,13 @@ async function answerAboutMedia(ctx, ref, caption) {
 
   ctx.sendChatAction('typing').catch(() => {});
 
-  let dataUrl, media;
+  let images, media;
   try {
     if (ref.file) {
       media = await loadMedia(ctx, ref, caption);
-      dataUrl = media.image;
+      images = mediaImages(media);
     } else {
-      dataUrl = await fetchImageDataUrl(ctx, ref);
+      images = mediaImages({ image: await fetchImageDataUrl(ctx, ref) });
     }
   } catch (error) {
     if (error.code === 'NO_SPEECH') return ctx.reply('Не разобрал речь. Попробуй записать ещё раз поближе к микрофону.');
@@ -5072,9 +5073,9 @@ async function answerAboutMedia(ctx, ref, caption) {
   const userText = isPrivate ? question : `${author}: ${question}`;
   const mediaMessage = {
     role: 'user',
-    content: dataUrl ? [
+    content: images.length ? [
       { type: 'text', text: userText },
-      { type: 'image_url', image_url: { url: dataUrl } }
+      ...images
     ] : userText
   };
 
@@ -5093,7 +5094,7 @@ async function answerAboutMedia(ctx, ref, caption) {
 
   try {
     const completion = await aiCompletion({
-      needsVision: Boolean(dataUrl),
+      needsVision: images.length > 0,
       model: MODEL,
       messages: [
         {

@@ -1,5 +1,6 @@
 const axios = require('axios');
 const OpenAI = require('openai');
+const { extractFrames } = require('./video-frames');
 
 function freeModel(id) {
   return /^([\w.-]+\/[\w.-]+:free|openrouter\/free)$/.test(id);
@@ -49,7 +50,7 @@ async function describeVideo(bytes, key, question) {
     .map(p => p.text).join(' ').trim();
 }
 
-async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview }) {
+async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview, sampleVideo = extractFrames }) {
   const { file, video } = ref;
   if (file.file_size > MAX_BYTES) throw new RangeError('File exceeds 20 MiB');
   const link = await ctx.telegram.getFileLink(file.file_id);
@@ -66,6 +67,10 @@ async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview }) 
       console.warn('Gemini unavailable, using Groq:', error.response?.status || 'no response');
     }
   }
+  const sampling = video && sampleVideo(bytes, file.duration).catch(error => {
+    console.warn('Video frames unavailable:', error.code || 'decoding failed');
+    return null;
+  });
   let transcript;
   try {
     const audio = await OpenAI.toFile(bytes, video ? 'video.mp4' : 'voice.ogg',
@@ -76,6 +81,14 @@ async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview }) 
     transcript = result.text?.trim().slice(0, 8000);
   } catch (error) {
     if (!video) throw error;
+  }
+  const frames = await sampling;
+  if (frames) {
+    const text = `[Видео, ${frames.seconds.toFixed(1)} с] ${frames.count} кадров по всему ролику. ` +
+      `На каждом листе ${frames.rows} ряда по 4 кадра. Смотри листы по порядку, слева направо, сверху вниз. ` +
+      'Сравни начало, середину и конец. Не выдумывай события между кадрами. ' +
+      (transcript ? 'Речь из видео: ' + JSON.stringify(transcript) : 'Речь не распознана.');
+    return { images: frames.images, text };
   }
   let image;
   if (video && file.thumbnail) {
@@ -88,6 +101,11 @@ async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview }) 
   const notice = image ? (transcript ? 'Доступны только превью и речь.' : 'Доступно только превью.')
     : 'Доступна только речь из видео.';
   return { image, notice, text: '[Видео] ' + notice + ' ' + (transcript || '') };
+}
+
+function mediaImages(media) {
+  const urls = media.images || (media.image ? [media.image] : []);
+  return urls.map(url => ({ type: 'image_url', image_url: { url } }));
 }
 
 function voicePrompt(transcript, question, replyText) {
@@ -110,4 +128,4 @@ function voiceAnswer(answer, transcript) {
   return !answer || denial.test(answer) ? 'Распознал так: «' + transcript + '»' : answer;
 }
 
-module.exports = { freeModel, parseFrequency, frequencyLabel, reservePost, mediaRef, readMedia, voicePrompt, voiceAnswer };
+module.exports = { freeModel, parseFrequency, frequencyLabel, reservePost, mediaRef, readMedia, mediaImages, voicePrompt, voiceAnswer };
