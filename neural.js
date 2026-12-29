@@ -48,34 +48,46 @@ async function install() {
   }
 }
 
-function phrases(text) {
+// Use sentence boundaries first. Prefer a comma or a balanced break over
+// a dangling preposition or a single trailing word on small hosts.
+function phrases(text, max=32) {
   const lines = [];
-  let line = '';
-  for (const word of text.split(/\s+/)) {
-    if (word.length > 26 || /\d{7}/.test(word)) throw new Error('Long token');
-    if (line && (line.length+word.length >= 23 || /[.!?…]$/u.test(line))) {
-      lines.push(line);
-      line = '';
+  for (const sentence of text.trim().split(/(?<=[.!?…])\s+/u)) {
+    const words = sentence.split(/\s+/);
+    if (words.some(w=>w.length>max || /\d{7}/.test(w))) throw new Error('Long token');
+    while (words.join(' ').length > max) {
+      let best=1, score=-Infinity;
+      for (let i=1;i<words.length;i++) {
+        const part=words.slice(0,i).join(' ');
+        if (part.length>max) break;
+        const rest=words.slice(i).join(' ');
+        const rank=part.length + (/[,;:]$/.test(part)?20:0)
+          - (/(?:^|\s)(?:и|в|во|к|с|у|за|о|от|по|не|на|для|из|про|а|но|что)$/iu.test(part)?18:0)
+          - (rest.length<9?15:0);
+        if (rank>score) { best=i; score=rank; }
+      }
+      lines.push(words.splice(0,best).join(' '));
     }
-    line = line ? line+' '+word : word;
+    lines.push(words.join(' '));
   }
-  return [...lines,line].join('\n')+'\n';
+  return lines.join('\n')+'\n';
 }
 
 async function russian(text, rate) {
   if (process.platform !== 'linux' || process.arch !== 'x64' ||
       process.env.PIPER_DISABLED === '1' || Date.now() < retryAt) return;
+  const limit = process.constrainedMemory?.();
+  const free = limit ? limit - process.memoryUsage().rss : Infinity;
   let input;
-  try { input = phrases(text); } catch { return; }
+  try { input = phrases(text,free>=220*1024*1024 ? 54 : free>=160*1024*1024 ? 32 : 23); } catch { return; }
   try {
     await install();
     // Reserve room for the separate process on memory-limited hosts.
-    const limit = process.constrainedMemory?.();
     if (limit && limit - process.memoryUsage().rss < 132 * 1024 * 1024) {
       throw new Error('Insufficient memory for Piper');
     }
-    const task = exec(binary, ['-m','voice.onnx','--output_raw','--length_scale',String(138/rate),
-      '--sentence_silence','0.10'], {
+    const task = exec(binary, ['-m','voice.onnx','--output_raw','--length_scale',String(1.05 * 138/rate),
+      '--sentence_silence','0.06'], {
       cwd:cache, encoding:'buffer', timeout:90000, maxBuffer:6000000, killSignal:'SIGKILL',
       env:{MALLOC_ARENA_MAX:'2', OMP_NUM_THREADS:'1', LANG:'C.UTF-8'}
     });
@@ -87,7 +99,7 @@ async function russian(text, rate) {
   } catch (error) {
     if (process.env.PIPER_TEST === '1') throw error;
     retryAt = Date.now()+300000;
-    console.warn('Piper unavailable, using eSpeak NG:', error.code || error.name);
+    console.warn('Russian voice unavailable:', error.code || error.name);
   }
 }
 module.exports = {russian, phrases};

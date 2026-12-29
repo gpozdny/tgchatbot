@@ -8,8 +8,20 @@ test('Piper keeps words intact and bounds the size of speech segments',()=>{
   const text='Сегодня мы проверяем звук и слушаем короткую историю про весёлого кота.';
   const lines=phrases(text).trim().split('\n');
   assert.equal(lines.join(' '),text);
-  assert.ok(lines.every(line=>line.length<=23));
+  assert.ok(lines.every(line=>line.length<=32));
+  assert.equal(phrases('Сегодня прекрасная погода! Привет.'),'Сегодня прекрасная погода!\nПривет.\n');
+  assert.equal(phrases('Я давно хотел спросить, как твои дела?'),'Я давно хотел спросить,\nкак твои дела?\n');
   assert.throws(()=>phrases('1'.repeat(100)),/Long token/);
+});
+test('Russian speech never silently switches to the robotic voice',async t=>{
+  const saved=process.env.PIPER_DISABLED;
+  delete process.env.PIPER_DISABLED;
+  t.mock.method(require('./neural'),'russian',async()=>undefined);
+  try {
+    await assert.rejects(studio.narration('Привет','default','ru',10,true),{code:'PIPER_UNAVAILABLE'});
+  } finally {
+    if (saved!==undefined) process.env.PIPER_DISABLED=saved;
+  }
 });
 const {execFileSync}=require('node:child_process');
 const {ffmpegPath}=require('./video-frames');
@@ -91,7 +103,7 @@ test('bot middleware dispatches the new commands and restores settings', async()
       process:{env:{BOT_TOKEN:'fake',GROQ_API_KEY:'fake',OPENROUTER_API_KEY:'fake'}},
       __dirname:dir,console,setInterval:()=>({unref(){}}),setTimeout:()=>({unref(){}}),clearTimeout,Buffer,URL};
     vm.runInNewContext(source+
-      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};globalThis.dispatch=bot.middleware();globalThis.requests=resetRequests;globalThis.commands=Array.from(commandHandlers.keys());',
+      '\nbot.botInfo={id:99,username:"testbot",is_bot:true};bot.telegram.getChatAdministrators=async()=>[];aiCompletion=async()=>({choices:[{message:{content:"Тестовая шутка"}}]});globalThis.dispatch=bot.middleware();globalThis.requests=resetRequests;globalThis.commands=Array.from(commandHandlers.keys());',
       sandbox);
     return sandbox;
   }
@@ -99,7 +111,7 @@ test('bot middleware dispatches the new commands and restores settings', async()
     let app=boot();
     async function run(text,chat=123,user=15,status='administrator'){
       const replies=[];
-      const message={text,entities:[{type:'bot_command',offset:0,length:text.split(' ')[0].length}],
+      const message={text,entities:text.startsWith('/') ? [{type:'bot_command',offset:0,length:text.split(' ')[0].length}] : [],
         message_id:1,chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id:user,first_name:'user'}};
       const ctx=new Context({message},{getChatMember:async()=>({status})},{id:99,username:'testbot'});
       ctx.reply=async t=>replies.push(t);
@@ -107,6 +119,7 @@ test('bot middleware dispatches the new commands and restores settings', async()
       assert.ok(replies.every(x=>x.length<=4096));
       return replies.join('\n');
     }
+    assert.equal(await run('Жопик Попик расскажи шутку',-555),'Тестовая шутка');
     const help=await run('/help');
     for(const cmd of app.commands) assert.ok(help.includes('/'+cmd),cmd);
     for(const cmd of ['memory','mood','relationship','detect','roast','news','quote','sticker','dub','voice']){
