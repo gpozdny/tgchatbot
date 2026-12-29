@@ -30,11 +30,18 @@ function delivery(key,lang) {
   return [Math.round((lang==='ru' || lang==='uk' ? 138 : 148)+(rate-163)*0.25),
     Math.round(49+(pitch-48)*0.42), Math.round(45+(range-54)*0.45)];
 }
-async function speech(text, key, lang='ru') {
+async function speech(text, key, lang='ru', gender='male') {
   const [rate,pitch,range] = delivery(key,lang);
   const clean = diction(text,lang).slice(0,800);
   if (!clean) throw new Error('Empty voice');
   if (lang === 'ru') {
+    if (process.env.EDGE_TTS_DISABLED !== '1') {
+      const edge = await require('./edge').russian(clean,rate,gender);
+      if (edge) return edge;
+    }
+    if (gender==='female') throw Object.assign(new Error('Female voice unavailable'), {
+      code:'FEMALE_UNAVAILABLE',userMessage:'Женская озвучка временно недоступна. Текст: '+clean
+    });
     const pcm = await require('./neural').russian(clean,rate);
     if (pcm) return pcm;
     if (process.env.PIPER_DISABLED !== '1') {
@@ -86,14 +93,14 @@ async function download(ctx,file,limit=20*1024*1024) {
   return Buffer.from(response.data);
 }
 const pcm=['-f','s16le','-ar','22050','-ac','1','-i','voice.raw'];
-function voice(text,key,lang='ru') {
+function voice(text,key,lang='ru',gender) {
   return job(async(write,render)=>{
-    await write('voice.raw',await speech(text,key,lang));
+    await write('voice.raw',await speech(text,key,lang,gender));
     return render([...pcm,'-af','highpass=f=75,alimiter=limit=0.94','-c:a','libopus','-b:a','48k','-ar','48000','-application','voip'],'voice.ogg');
   });
 }
 // Fit natural speech by measuring the actual PCM. Never cut the audio mid-word.
-async function narration(text, key, lang, seconds, custom) {
+async function narration(text, key, lang, seconds, custom, gender) {
   const maxBytes = Math.floor(seconds * 44100);
   const words = diction(text,lang).split(/\s+/);
   const tooLong = () => Object.assign(new Error('Script too long'), {
@@ -104,7 +111,7 @@ async function narration(text, key, lang, seconds, custom) {
   while (length>0) {
     const phrase = words.slice(0,length).join(' ').replace(/[,;:—-]+$/,'');
     if (!phrase) throw tooLong();
-    const audio = await speech(phrase,key,lang);
+    const audio = await speech(phrase,key,lang,gender);
     if (audio.length <= maxBytes) return {audio,phrase};
     if (custom) throw tooLong();
     const next = Math.min(length-1,Math.floor(length*maxBytes/audio.length*0.94));
@@ -117,7 +124,7 @@ async function dub(ctx,file,key,script,options={}) {
   const text = await script();
   return job(async(write,render)=>{
     const seconds = Math.max(1,Math.min(60,file.duration || 15));
-    const {audio,phrase} = await narration(text,key,options.lang || 'ru',Math.max(0.9,seconds-0.25),options.custom);
+    const {audio,phrase} = await narration(text,key,options.lang || 'ru',Math.max(0.9,seconds-0.25),options.custom,options.gender);
     await write('voice.raw',audio);
     await write('clip.mp4',await download(ctx,file));
     const video = await render(['-f','mov','-i','clip.mp4',...pcm,'-map','0:v:0','-map','1:a:0',

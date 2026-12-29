@@ -1,3 +1,4 @@
+process.env.EDGE_TTS_DISABLED='1';
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {observe,installSocial,mood,voiceChance,claim}=require('./social');
@@ -187,6 +188,16 @@ test('dub language is per member, overrides are temporary, group voice is admin-
   const ctx={chat:{id:-2,type:'supergroup'},from:{id:1},message:{reply_to_message:{message_id:4,video_note:{duration:6}}},
     reply:async t=>t,replyWithVideo:async (v,e)=>e.caption,replyWithVoice:async()=> 'audio'};
   const run=(cmd,arg,id=1)=>commands[cmd]({...ctx,arg,from:{id}});
+  await run('voice','female',2);
+  assert.equal(state[-2].voiceGender,undefined);
+  await run('voice','женский');
+  assert.equal(state[-2].voiceGender,'female');
+  await run('dub','female',2);
+  assert.equal(state[-2].people[2].dubGender,'female');
+  assert.equal(state[-2].people[1].dubGender,undefined);
+  await run('voice','male');
+  assert.equal(state[-2].voiceGender,'male');
+  assert.equal(state[-2].people[2].dubGender,'female');
   await run('dub','lang en');
   assert.match(await run('dub','lang',2),/озвучки: русский/);
   assert.equal(await run('dub','de привет'),'Hallo');
@@ -212,4 +223,19 @@ test('speech is paced without speedup or splitting words',async()=>{
     const v=await studio.voice(sample,'default',code);
     assert.ok(v.length>1000,code);
   }
+});
+
+test('female speech uses Edge and never swaps to male on failure',async t=>{
+  const edge=require('./edge');
+  const disabled=process.env.EDGE_TTS_DISABLED;
+  delete process.env.EDGE_TTS_DISABLED;
+  try {
+    t.mock.method(edge,'russian',async(text,rate,gender)=>{
+      assert.equal(gender,'female');
+      return text==='Привет' ? Buffer.alloc(44100) : undefined;
+    });
+    const output=await studio.narration('Привет','default','ru',3,true,'female');
+    assert.equal(output.audio.length,44100);
+    await assert.rejects(studio.narration('Проверка','default','ru',3,true,'female'),{code:'FEMALE_UNAVAILABLE'});
+  } finally { process.env.EDGE_TTS_DISABLED=disabled; }
 });

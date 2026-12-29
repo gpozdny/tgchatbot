@@ -232,7 +232,21 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
   async function translate(id,text,code) {
     return ask(id,'Переведи реплику на язык: '+languages[code]+'. Если она уже на этом языке, оставь её без изменений. Только реплика, без комментариев и кавычек. Пиши числа словами.',text);
   }
+  function gender(arg) {
+    if (/^(female|женский|ж)$/iu.test(arg)) return 'female';
+    if (/^(male|мужской|м)$/iu.test(arg)) return 'male';
+  }
+  function voiceInfo(value,cmd) {
+    return 'Русский голос: '+(value==='female'?'женский':'мужской')+
+      '. /'+cmd+' female — женский, /'+cmd+' male — мужской. Текст озвучки передаётся Microsoft Edge TTS.';
+  }
   register('voice',async(ctx,arg,p,r)=>{
+    if (gender(arg)) {
+      if (ctx.chat.type !== 'private' && !(await isAdmin(ctx))) return ctx.reply('В группе голос настраивает администратор.');
+      r.voiceGender=gender(arg);
+      persist();
+      return ctx.reply(voiceInfo(r.voiceGender,'voice')+' Частота: '+(r.voice || 0)+'%. Язык: '+languages[r.voiceLang || 'ru']+'.');
+    }
     if (/^lang(?: |$)/i.test(arg)) {
       const code=arg.slice(5).trim().toLowerCase();
       if (!Object.hasOwn(languages,code)) return ctx.reply('Язык ответов: '+languages[r.voiceLang || 'ru']+'. /voice lang ru\n'+languageList);
@@ -248,7 +262,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       r.voice = chance;
       persist();
     }
-    return ctx.reply('🎙 Голосовые ответы: ' + (r.voice || 0) +
+    return ctx.reply(voiceInfo(r.voiceGender,'voice')+'\n🎙 Голосовые ответы: ' + (r.voice || 0) +
       '%. Язык: '+languages[r.voiceLang || 'ru']+'. /voice lang — выбрать язык.\n/voice on — 20%, /voice 50 — 50%, /voice always — всегда, /voice off — текст.');
   });
   async function reply(ctx,text,extra) {
@@ -257,7 +271,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       try {
         const lang=state[id].voiceLang || 'ru';
         const spoken=lang==='ru' ? text : await translate(id,text,lang);
-        const voice = await studio.voice(spoken,persona(id),lang);
+        const voice = await studio.voice(spoken,persona(id),lang,state[id].voiceGender);
         return await ctx.replyWithVoice({source:voice,filename:'reply.ogg'},extra);
       } catch (e) { console.warn('Voice fallback',e.code || e.status || e.name); }
     }
@@ -282,7 +296,12 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     return ctx.replyWithSticker({source:data,filename:'sticker.webp'},{reply_to_message_id:msg.message_id});
   });
   register('dub',async(ctx,arg,p)=>{
-    const help = 'Твой язык озвучки: '+languages[p.dubLang || 'ru']+'.\n'+languageList+
+    if (gender(arg)) {
+      p.dubGender=gender(arg);
+      persist();
+      return ctx.reply(voiceInfo(p.dubGender,'dub')+' Только для тебя в этом чате.');
+    }
+    const help = voiceInfo(p.dubGender,'dub')+'\nТвой язык озвучки: '+languages[p.dubLang || 'ru']+'.\n'+languageList+
       '\n/dub lang ru — запомнить язык для тебя в этом чате.\nОтветь на видео: /dub для шутки, /dub en для одного ролика или /dub en свой текст для перевода и озвучки.';
     if (/^lang(?: |$)/i.test(arg)) {
       const code=arg.slice(5).trim().toLowerCase();
@@ -311,7 +330,7 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       const media=await loadMedia(ctx,{file,video:true},'Опиши сюжет для смешной переозвучки');
       return ask(id,'Придумай смешную альтернативную озвучку. Язык: '+languages[lang]+
         '. Только слова диктора. Пиши числа словами. Короткие законченные фразы, без ремарок, эмодзи и сокращений. Не больше '+limit+' слов всего.',media.text,media);
-    },{lang,custom:!!custom,onText:text=>{caption=text;}});
+    },{lang,gender:p.dubGender,custom:!!custom,onText:text=>{caption=text;}});
     return ctx.replyWithVideo({source:data,filename:'dub.mp4'},{caption,supports_streaming:true,reply_to_message_id:msg.message_id});
   });
   return { track, context, reply, publish };

@@ -2538,6 +2538,7 @@ function buildHelpText() {
     '/detect on, off — сравнивать твои высказывания',
     '/roast @ник — прожарка после /roast on, отмена /roast off',
     '/news — газета группы, on и off — выпуск в 21:00 МСК',
+    '/voice female или /voice male — русский голос, /dub female или /dub male — голос видео',
     '/voice on, off, always или 50 — частота, /voice lang — языки',
     '/quote — карточка цитаты в ответ на сообщение',
     '/sticker — стикер в ответ на фото или видео',
@@ -3166,7 +3167,7 @@ bot.command('hardreset', async ctx => {
   const room = socialState[id];
   if (room) {
     room.daily = false;
-    for (const field of ['attempt','sent','voice','voiceLang','mood']) delete room[field];
+    for (const field of ['attempt','sent','voice','voiceLang','voiceGender','mood']) delete room[field];
   }
   markStateDirty();
   flushState();
