@@ -1,6 +1,6 @@
 const axios = require('axios');
 const OpenAI = require('openai');
-const { extractFrames } = require('./video-frames');
+const { extractFrames, extractAudio } = require('./video-frames');
 
 function freeModel(id) {
   return /^([\w.-]+\/[\w.-]+:free|openrouter\/free)$/.test(id);
@@ -50,7 +50,39 @@ async function describeVideo(bytes, key, question) {
     .map(p => p.text).join(' ').trim();
 }
 
-async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview, sampleVideo = extractFrames }) {
+async function transcribeVideo(bytes, groq, decodeAudio) {
+  let track;
+  try {
+    track = await decodeAudio(bytes);
+    if (track === null) {
+      console.info('Video audio: no audio stream');
+      return { reason: 'В видео нет звуковой дорожки.' };
+    }
+  } catch (error) {
+    console.warn('Video audio: using original MP4', error.code || 'decode failed');
+  }
+  const file = track
+    ? await OpenAI.toFile(track, 'speech.flac', { type: 'audio/flac' })
+    : await OpenAI.toFile(bytes, 'video.mp4', { type: 'video/mp4' });
+  for (const model of ['whisper-large-v3-turbo', 'whisper-large-v3']) {
+    try {
+      const result = await groq.audio.transcriptions.create({ file, model, temperature: 0 },
+        { timeout: 20000, maxRetries: 0 });
+      const speech = result.text?.trim().slice(0, 8000);
+      if (speech) {
+        console.info('Video audio: speech recognized', model);
+        return { speech };
+      }
+      console.warn('Video audio: empty transcript', model);
+    } catch (error) {
+      console.warn('Video transcription failed:', model, error.status || 'network');
+      if ([400, 401, 403, 413].includes(error.status)) break;
+    }
+  }
+  return { reason: 'Речь из видео распознать не удалось.' };
+}
+
+async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview, sampleVideo = extractFrames, decodeAudio = extractAudio }) {
   const { file, video } = ref;
   if (file.file_size > MAX_BYTES) throw new RangeError('File exceeds 20 MiB');
   const link = await ctx.telegram.getFileLink(file.file_id);
@@ -59,48 +91,47 @@ async function readMedia(ctx, ref, question, { groq, googleKey, fetchPreview, sa
   });
   const bytes = Buffer.from(response.data);
   if (bytes.length > MAX_BYTES) throw new RangeError('File exceeds 20 MiB');
-  if (video && googleKey && bytes.length <= 14 * 1024 * 1024) {
+  if (!video) {
+    const audio = await OpenAI.toFile(bytes, 'voice.ogg', { type: 'audio/ogg' });
+    const result = await groq.audio.transcriptions.create({
+      file: audio, model: 'whisper-large-v3-turbo'
+    }, { timeout: 30000, maxRetries: 0 });
+    const transcript = result.text?.trim().slice(0, 8000);
+    if (!transcript) throw Object.assign(new Error('Empty transcript'), { code: 'NO_SPEECH' });
+    return { text: transcript, transcript };
+  }
+  const recognition = transcribeVideo(bytes, groq, decodeAudio);
+  let description;
+  if (googleKey && bytes.length <= 14 * 1024 * 1024) {
     try {
-      const description = await describeVideo(bytes, googleKey, question);
-      if (description) return { text: '[Описание видео] ' + description.slice(0, 8000) };
+      description = await describeVideo(bytes, googleKey, question);
     } catch (error) {
       console.warn('Gemini unavailable, using Groq:', error.response?.status || 'no response');
     }
   }
-  const sampling = video && sampleVideo(bytes, file.duration).catch(error => {
+  const sampling = !description && sampleVideo(bytes, file.duration).catch(error => {
     console.warn('Video frames unavailable:', error.code || 'decoding failed');
     return null;
   });
-  let transcript;
-  try {
-    const audio = await OpenAI.toFile(bytes, video ? 'video.mp4' : 'voice.ogg',
-      { type: video ? 'video/mp4' : 'audio/ogg' });
-    const result = await groq.audio.transcriptions.create({
-      file: audio, model: 'whisper-large-v3-turbo'
-    }, { timeout: 30000, maxRetries: 0 });
-    transcript = result.text?.trim().slice(0, 8000);
-  } catch (error) {
-    if (!video) throw error;
-  }
-  const frames = await sampling;
+  const [{ speech, reason }, frames] = await Promise.all([recognition, sampling]);
+  const audioText = speech ? 'Речь из видео: ' + JSON.stringify(speech) : reason;
+  if (description) return { speech, text: (speech ? audioText + '\n' : '') + '[Описание видео] ' + description.slice(0, 8000) };
   if (frames) {
-    const text = `[Видео, ${frames.seconds.toFixed(1)} с] ${frames.count} кадров по всему ролику. ` +
+    const text = audioText + '\n' +
+      `[Видео, ${frames.seconds.toFixed(1)} с] ${frames.count} кадров по всему ролику. ` +
       `На каждом листе ${frames.rows} ряда по 4 кадра. Смотри листы по порядку, слева направо, сверху вниз. ` +
-      'Сравни начало, середину и конец. Не выдумывай события между кадрами. ' +
-      (transcript ? 'Речь из видео: ' + JSON.stringify(transcript) : 'Речь не распознана.');
-    return { images: frames.images, text };
+      'Сравни начало, середину и конец. Не выдумывай события между кадрами.';
+    return { images: frames.images, speech, text };
   }
   let image;
-  if (video && file.thumbnail) {
+  if (file.thumbnail) {
     image = await fetchPreview(ctx, { fileId: file.thumbnail.file_id, mime: 'image/jpeg' })
       .catch(() => undefined);
   }
-  if (!video && !transcript) throw Object.assign(new Error('Empty transcript'), { code: 'NO_SPEECH' });
-  if (!transcript && !image) throw new Error('No usable media');
-  if (!video) return { text: transcript, transcript };
-  const notice = image ? (transcript ? 'Доступны только превью и речь.' : 'Доступно только превью.')
+  if (!speech && !image) throw new Error('No usable media');
+  const notice = image ? (speech ? 'Доступны только превью и речь.' : 'Доступно только превью.')
     : 'Доступна только речь из видео.';
-  return { image, notice, text: '[Видео] ' + notice + ' ' + (transcript || '') };
+  return { image, notice, speech, text: '[Видео] ' + notice + ' ' + audioText };
 }
 
 function mediaImages(media) {

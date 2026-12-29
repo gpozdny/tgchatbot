@@ -13,16 +13,42 @@ function ffmpegPath() {
   return 'ffmpeg';
 }
 
-// Verify the host can actually decode an MP4 and build a JPEG sheet.
+// Return null only for a clip without an audio stream. On decoder failure
+// the caller can still try Whisper's native MP4 support.
+async function extractAudio(bytes) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tgbot-speech-'));
+  try {
+    await fs.writeFile(path.join(dir, 'clip.mp4'), bytes, { mode: 0o600 });
+    const { stdout } = await execFile(ffmpegPath(), [
+      '-nostdin', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1',
+      '-protocol_whitelist', 'file', '-f', 'mov', '-i', 'clip.mp4',
+      '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '1', '-ar', '16000',
+      '-af', 'highpass=f=65,dynaudnorm=f=150:g=7:m=8:b=1',
+      '-threads', '1', '-c:a', 'flac', '-compression_level', '2', '-f', 'flac', 'pipe:1'
+    ], { cwd: dir, encoding: 'buffer', timeout: 20000, killSignal: 'SIGKILL',
+      maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    if (stdout.toString('ascii', 0, 4) !== 'fLaC') throw new Error('Empty FLAC');
+    return stdout;
+  } catch (error) {
+    if (/matches no streams/i.test(String(error.stderr))) return null;
+    throw error;
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+// Verify both video and audio decoding on the host.
 async function checkVideoSupport() {
   try {
     const { stdout } = await execFile(ffmpegPath(), [
       '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:r=12:d=1',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'aac',
       '-threads', '1', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov',
       '-f', 'mp4', 'pipe:1'
     ], { encoding: 'buffer', timeout: 8000, windowsHide: true });
     const result = await extractFrames(stdout, 1);
     console.log('Video ready: FFmpeg MP4 -> JPEG, frames:', result.count);
+    if (await extractAudio(stdout)) console.log('Video audio ready: AAC -> FLAC 16 kHz mono');
   } catch (error) {
     console.warn('Video self-test failed:', error.code || error.signal || 'decoding failed');
   }
@@ -76,4 +102,4 @@ async function extractFrames(bytes, duration) {
   }
 }
 
-module.exports = { extractFrames, framePlan, ffmpegPath, checkVideoSupport };
+module.exports = { extractFrames, extractAudio, framePlan, ffmpegPath, checkVideoSupport };

@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const axios = require('axios');
 const { parseFrequency, reservePost, freeModel, readMedia, mediaRef, mediaImages, voicePrompt, voiceAnswer } = require('./bot-features');
-const { extractFrames, framePlan, ffmpegPath } = require('./video-frames');
+const { extractAudio, extractFrames, framePlan, ffmpegPath } = require('./video-frames');
 const { execFileSync } = require('node:child_process');
 
 test('only free OpenRouter routes', () => {
@@ -44,6 +44,7 @@ function mockMedia(t) {
   t.mock.method(axios, 'get', async () => ({ data: Buffer.from('dummy') }));
   return {
     sampleVideo: async () => null,
+    decodeAudio: async () => Buffer.from('audio'),
     groq: { audio: { transcriptions: { create: async ({ file }) => ({ text: file.name }) } } },
     fetchPreview: async () => 'data:image/jpeg;base64,AAAA'
   };
@@ -77,7 +78,7 @@ test('empty speech is reported before asking the chat model', async t => {
 });
 test('video fallback uses speech and thumbnail if decoding fails', async t => {
   const result = await readMedia(ctx, video, '', mockMedia(t));
-  assert.match(result.text, /video.mp4/);
+  assert.match(result.text, /speech\.flac/);
   assert.ok(result.image && result.notice);
 });
 test('frame budgets fit up to three vision images', () => {
@@ -94,7 +95,7 @@ test('circle uses all sheets with speech, without preview notice', async t => {
   options.sampleVideo = async () => ({ ...framePlan(45), seconds: 45, images });
   const result = await readMedia(ctx, video, '', options);
   assert.deepEqual(mediaImages(result).map(x => x.image_url.url), images);
-  assert.match(result.text, /video.mp4/);
+  assert.match(result.text, /speech\.flac/);
   assert.equal(result.notice, undefined);
   options.groq.audio.transcriptions.create = async () => { throw new Error('No audio'); };
   assert.deepEqual((await readMedia(ctx, video, '', options)).images, images);
@@ -111,6 +112,7 @@ test('FFmpeg samples beginning, middle and end of real MP4 files', async t => {
     const bytes = run(['-f', 'lavfi', '-i', 'color=white:s=64x48:r=12:d=' + seconds,
       '-vf', 'fade=in:0:' + seconds * 12, '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov',
       '-f', 'mp4', 'pipe:1']);
+    if (seconds === 2) assert.equal(await extractAudio(bytes), null);
     const result = await extractFrames(bytes, seconds);
     assert.equal(result.images.length, framePlan(seconds).sheets);
     const values = [];
@@ -140,8 +142,57 @@ test('Gemini accepts bytes without Telegram URL', async t => {
   });
   const result = await readMedia(ctx, video, '', { ...options, googleKey: 'dummy' });
   assert.match(result.text, /Описание/);
+  assert.equal(result.speech, 'speech.flac');
   assert.ok(!result.notice);
 });
 test('oversize file rejected before download', async () => {
   await assert.rejects(readMedia({}, mediaRef({video:{file_size: 22000000}}), '', {}), RangeError);
+});
+
+test('silent clip skips Whisper and preserves video', async t => {
+  const options = mockMedia(t);
+  options.decodeAudio = async () => null;
+  let calls = 0;
+  options.groq.audio.transcriptions.create = async () => { calls++; };
+  const result = await readMedia(ctx, video, '', options);
+  assert.equal(calls, 0);
+  assert.match(result.text, /нет звуковой дорожки/);
+});
+test('second Whisper model handles quota or empty speech', async t => {
+  const options = mockMedia(t);
+  for (const status of [429, 0]) {
+    const models = [];
+    options.groq.audio.transcriptions.create = async ({ model }) => {
+      models.push(model);
+      if (models.length === 2) return { text: 'Три яблока' };
+      if (status) throw { status };
+      return { text: '' };
+    };
+    const result = await readMedia(ctx, video, '', options);
+    assert.deepEqual(models, ['whisper-large-v3-turbo', 'whisper-large-v3']);
+    assert.equal(result.speech, 'Три яблока');
+    assert.match(result.text, /Три яблока/);
+  }
+});
+test('missing FFmpeg still uses native MP4 transcription', async t => {
+  const options = mockMedia(t);
+  options.decodeAudio = async () => { throw { code: 'ENOENT' }; };
+  assert.equal((await readMedia(ctx, video, '', options)).speech, 'video.mp4');
+});
+test('real stereo AAC video becomes mono FLAC at 16 kHz', async t => {
+  const run = (args, input) => execFileSync(ffmpegPath(), ['-loglevel','error',...args],
+    { input, windowsHide: true, timeout: 15000 });
+  let bytes;
+  try {
+    bytes = run(['-f','lavfi','-i','color=s=64x64:d=2','-f','lavfi','-i','sine=frequency=550:duration=2',
+      '-ac','2','-c:a','aac','-c:v','mpeg4','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'EACCES') return t.skip('FFmpeg unavailable');
+    throw error;
+  }
+  const track = await extractAudio(bytes);
+  assert.equal(track.toString('ascii', 0, 4), 'fLaC');
+  const pcm = run(['-i','pipe:0','-f','s16le','pipe:1'], track);
+  assert.ok(pcm.length >= 63000 && pcm.length < 68000);
+  assert.ok(pcm.some(x => x !== 0));
 });
