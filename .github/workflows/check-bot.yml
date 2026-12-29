@@ -16,16 +16,9 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - run: node --check index.js && npm test
-      - name: Check standalone Russian Piper
+      - run: node --check index.js && PIPER_TEST=1 npm test
+      - name: Measure Russian voice memory
         run: |
-          curl -fsSL https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz -o piper.tgz
-          sha256sum piper.tgz
-          tar xzf piper.tgz
-          du -sh piper
-          curl -fsSL 'https://huggingface.co/IhorShevchuk/piper1-voices-fp16-quantized/resolve/1455883dac179e571c6508ac288944ef5e6b716d/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.int8.onnx' -o dmitri.onnx
-          echo 'a7781248fb98fbbe304d23ca50aecfabea5b217aea43034216982ac6a9288d1d  dmitri.onnx' | sha256sum -c
-          curl -fsSL 'https://huggingface.co/IhorShevchuk/piper1-voices-fp16-quantized/resolve/1455883dac179e571c6508ac288944ef5e6b716d/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json' -o dmitri.json
-          sha256sum dmitri.json
-          printf 'Добрый день!\nСегодня мы проверяем звук.\nИ слушаем короткую историю про весёлого кота.\n' | MALLOC_ARENA_MAX=2 /usr/bin/time -v ./piper/piper -m dmitri.onnx -c dmitri.json --output_raw > speech.raw
+          cd data/piper-dmitri-v1
+          printf 'Добрый день!\nСегодня мы проверяем\nзвук и слушаем\nкороткую историю\nпро весёлого кота.\n' | MALLOC_ARENA_MAX=2 /usr/bin/time -v ./piper/piper -m voice.onnx --output_raw --sentence_silence 0.10 > speech.raw
           wc -c speech.raw

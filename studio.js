@@ -31,14 +31,18 @@ function delivery(key,lang) {
     Math.round(49+(pitch-48)*0.42), Math.round(45+(range-54)*0.45)];
 }
 async function speech(text, key, lang='ru') {
+  const [rate,pitch,range] = delivery(key,lang);
+  const clean = diction(text,lang).slice(0,800);
+  if (!clean) throw new Error('Empty voice');
+  if (lang === 'ru') {
+    const pcm = await require('./neural').russian(clean,rate);
+    if (pcm) return pcm;
+  }
   engine ||= import('@echogarden/espeak-ng-emscripten').then(async mod => {
     const m = await mod.default();
     return new m.eSpeakNGWorker();
   });
   const speaker = await engine;
-  const [rate,pitch,range] = delivery(key,lang);
-  const clean = diction(text,lang).slice(0,800);
-  if (!clean) throw new Error('Empty voice');
   speaker.set_voice(lang === 'en' ? 'en-us' : lang);
   speaker.set_rate(rate);
   speaker.set_pitch(pitch);

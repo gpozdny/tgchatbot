@@ -88,11 +88,11 @@ test('bot middleware dispatches the new commands and restores settings', async()
   }
   try{
     let app=boot();
-    async function run(text){
+    async function run(text,chat=123,user=15,status='administrator'){
       const replies=[];
       const message={text,entities:[{type:'bot_command',offset:0,length:text.split(' ')[0].length}],
-        message_id:1,chat:{id:123,type:'private'},from:{id:15,first_name:'user'}};
-      const ctx=new Context({message},{},{id:99,username:'testbot'});
+        message_id:1,chat:{id:chat,type:chat<0?'supergroup':'private'},from:{id:user,first_name:'user'}};
+      const ctx=new Context({message},{getChatMember:async()=>({status})},{id:99,username:'testbot'});
       ctx.reply=async t=>replies.push(t);
       await app.dispatch(ctx,async()=>{});
       assert.ok(replies.every(x=>x.length<=4096));
@@ -110,6 +110,26 @@ test('bot middleware dispatches the new commands and restores settings', async()
     app=boot();
     assert.match(await run('/memory'),/Люблю осень/);
     assert.match(await run('/voice'),/37%/);
+    const start = async chat => (await run('/hardreset',chat)).match(/\/hardreset \d{6}/)[0];
+    const canceled = await start();
+    await run('/hardreset cancel');
+    assert.match(await run(canceled),/устарел/);
+    assert.match(await run('/hardreset',-1,15,'member'),/администратор/);
+    await run('/voice 52',-1);
+    const group = await start(-1);
+    assert.match(await run(group,-1,16),/устарел/);
+    assert.match(await run(group,-2),/устарел/);
+    assert.match(await run(group,-1,15,'member'),/администратор/);
+    assert.match(await run('/voice',-1),/52%/);
+    assert.match(await run(group,-1),/сброшены/);
+    assert.match(await run(group,-1),/устарел/);
+    app=boot();
+    assert.match(await run('/voice',-1),/ 0%/);
+    assert.match(await run('/voice'),/37%/);
+    await run(await start());
+    app=boot();
+    assert.match(await run('/voice'),/ 0%/);
+    assert.match(await run('/memory'),/Люблю осень/);
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
 
