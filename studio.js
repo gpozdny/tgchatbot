@@ -37,6 +37,12 @@ async function speech(text, key, lang='ru') {
   if (lang === 'ru') {
     const pcm = await require('./neural').russian(clean,rate);
     if (pcm) return pcm;
+    if (process.env.PIPER_DISABLED !== '1') {
+      throw Object.assign(new Error('Russian neural voice unavailable'), {
+        code:'PIPER_UNAVAILABLE',
+        userMessage:'Русский нейроголос недоступен. Попробуй позже или сократи текст.\nТекст озвучки: '+clean
+      });
+    }
   }
   engine ||= import('@echogarden/espeak-ng-emscripten').then(async mod => {
     const m = await mod.default();
@@ -83,7 +89,7 @@ const pcm=['-f','s16le','-ar','22050','-ac','1','-i','voice.raw'];
 function voice(text,key,lang='ru') {
   return job(async(write,render)=>{
     await write('voice.raw',await speech(text,key,lang));
-    return render([...pcm,'-af','highpass=f=75,alimiter=limit=0.94','-c:a','libopus','-b:a','32k','-ar','48000','-application','voip'],'voice.ogg');
+    return render([...pcm,'-af','highpass=f=75,alimiter=limit=0.94','-c:a','libopus','-b:a','48k','-ar','48000','-application','voip'],'voice.ogg');
   });
 }
 // Fit natural speech by measuring the actual PCM. Never cut the audio mid-word.

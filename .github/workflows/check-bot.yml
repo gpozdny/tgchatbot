@@ -16,4 +16,9 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      - run: node --check index.js && npm test
+      - run: node --check index.js && PIPER_TEST=1 npm test
+      - name: Measure Russian voice memory
+        run: |
+          cd data/piper-dmitri-v1
+          printf 'Добрый день!\nСегодня мы проверяем звук\nи слушаем короткую историю\nпро весёлого кота.\n' | MALLOC_ARENA_MAX=2 /usr/bin/time -v ./piper/piper -m voice.onnx --output_raw --sentence_silence 0.06 > speech.raw
+          wc -c speech.raw

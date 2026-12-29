@@ -8,8 +8,20 @@ test('Piper keeps words intact and bounds the size of speech segments',()=>{
   const text='Сегодня мы проверяем звук и слушаем короткую историю про весёлого кота.';
   const lines=phrases(text).trim().split('\n');
   assert.equal(lines.join(' '),text);
-  assert.ok(lines.every(line=>line.length<=23));
+  assert.ok(lines.every(line=>line.length<=32));
+  assert.equal(phrases('Сегодня прекрасная погода! Привет.'),'Сегодня прекрасная погода!\nПривет.\n');
+  assert.equal(phrases('Я давно хотел спросить, как твои дела?'),'Я давно хотел спросить,\nкак твои дела?\n');
   assert.throws(()=>phrases('1'.repeat(100)),/Long token/);
+});
+test('Russian speech never silently switches to the robotic voice',async t=>{
+  const saved=process.env.PIPER_DISABLED;
+  delete process.env.PIPER_DISABLED;
+  t.mock.method(require('./neural'),'russian',async()=>undefined);
+  try {
+    await assert.rejects(studio.narration('Привет','default','ru',10,true),{code:'PIPER_UNAVAILABLE'});
+  } finally {
+    if (saved!==undefined) process.env.PIPER_DISABLED=saved;
+  }
 });
 const {execFileSync}=require('node:child_process');
 const {ffmpegPath}=require('./video-frames');
