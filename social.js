@@ -238,8 +238,8 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
     if (/^(male|мужской|м)$/iu.test(arg)) return 'male';
   }
   function voiceInfo(value,cmd) {
-    return 'Русский голос: '+(value==='female'?'женский':'мужской')+
-      '. /'+cmd+' female — женский, /'+cmd+' male — мужской. Текст озвучки передаётся Microsoft Edge TTS.';
+    return 'Голос для RU и EN: '+(value==='female'?'женский':'мужской')+
+      '. /'+cmd+' female — женский, /'+cmd+' male — мужской. Текст RU и EN передаётся Microsoft Edge TTS.';
   }
   register('voice',async(ctx,arg,p,r)=>{
     if (gender(arg)) {
@@ -327,13 +327,15 @@ function installSocial({ bot, state, dirty, flush, args, isAdmin, cooldown, ask,
       return ctx.reply('Слишком длинная реплика. Попробуй около '+limit+' слов.');
     slow(ctx,'dub:'+ctx.from.id,45000);
     const id=ctx.chat.id;
-    let caption='';
+    let caption='',media;
+    const generate=(words,duration)=>ask(id,'Придумай смешную альтернативную озвучку. Язык: '+languages[lang]+
+      '. Только слова диктора. Пиши числа словами. Короткие законченные фразы без ремарок, эмодзи и сокращений. '+
+      'Заполни весь ролик длиной '+duration.toFixed(1)+' сек. Нужно примерно '+words+' слов, до 800 символов.',media.text,media);
     const data=await withAction(ctx,'record_voice',()=>studio.dub(ctx,file,persona(id),async()=>{
       if (custom) return lang==='ru' && !explicit ? custom : translate(id,custom,lang);
-      const media=await loadMedia(ctx,{file,video:true},'Опиши сюжет для смешной переозвучки');
-      return ask(id,'Придумай смешную альтернативную озвучку. Язык: '+languages[lang]+
-        '. Только слова диктора. Пиши числа словами. Короткие законченные фразы, без ремарок, эмодзи и сокращений. Не больше '+limit+' слов всего.',media.text,media);
-    },{lang,gender:p.dubGender,custom:!!custom,onText:text=>{caption=text;}}));
+      media=await loadMedia(ctx,{file,video:true},'Опиши сюжет для смешной переозвучки');
+      return generate(Math.max(1,Math.round(seconds*2.35)),seconds);
+    },{lang,gender:p.dubGender,custom:!!custom,expand:generate,onText:text=>{caption=text;}}));
     return ctx.replyWithVideo({source:data,filename:'dub.mp4'},{caption,supports_streaming:true,reply_to_message_id:msg.message_id});
   });
   return { track, context, reply, publish };

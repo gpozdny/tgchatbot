@@ -2,12 +2,12 @@
 const exec = require('node:util').promisify(require('node:child_process').execFile);
 const { ffmpegPath } = require('./video-frames');
 
-async function synthesize(text, voice, rate) {
+async function synthesize(text, voice, rate, locale) {
   const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
   const tts = new MsEdgeTTS({connectionTimeoutMs:4000, synthesisTimeoutMs:12000});
   try {
-    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {voiceLocale:'ru-RU'});
-    const delta = Math.round((rate / 138 - 1) * 100);
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3, {voiceLocale:locale});
+    const delta = Math.round((rate / (locale==='en-US' ? 148 : 138) - 1) * 100);
     const {audioStream} = tts.toStream(text.replace(/[<>&]/g,' '), {rate:(delta>=0?'+':'')+delta+'%'});
     const chunks = [];
     let size = 0;
@@ -21,14 +21,25 @@ async function synthesize(text, voice, rate) {
   } finally { tts.close(); }
 }
 
-async function russian(text, rate, gender) {
+function english(text, rate, gender) {
+  const voices = gender==='female'
+    ? ['en-US-AvaMultilingualNeural','en-US-EmmaMultilingualNeural']
+    : ['en-US-BrianMultilingualNeural','en-US-AndrewMultilingualNeural'];
+  return render(text,rate,voices,'en-US');
+}
+
+function russian(text, rate, gender) {
   const voices = gender==='female'
     ? ['en-US-AvaMultilingualNeural','en-US-EmmaMultilingualNeural']
     : ['ru-RU-DmitryNeural','en-US-BrianMultilingualNeural'];
+  return render(text,rate,voices,'ru-RU');
+}
+
+async function render(text, rate, voices, locale) {
   for (const voice of voices) {
     const start = Date.now();
     try {
-      const mp3 = await synthesize(text,voice,rate);
+      const mp3 = await synthesize(text,voice,rate,locale);
       const task = exec(ffmpegPath(),['-hide_banner','-loglevel','error','-threads','1',
         '-filter_threads','1','-protocol_whitelist','pipe','-f','mp3','-i','pipe:0',
         '-ar','22050','-ac','1','-f','s16le','pipe:1'],
@@ -42,4 +53,4 @@ async function russian(text, rate, gender) {
     } catch (e) { console.warn('Edge TTS unavailable',voice,e.code || e.name); }
   }
 }
-module.exports = {russian};
+module.exports = {russian,english};

@@ -34,6 +34,14 @@ async function speech(text, key, lang='ru', gender='male') {
   const [rate,pitch,range] = delivery(key,lang);
   const clean = diction(text,lang).slice(0,800);
   if (!clean) throw new Error('Empty voice');
+  if (lang === 'en' && process.env.EDGE_TTS_DISABLED !== '1') {
+    const audio = await require('./edge').english(clean,rate,gender);
+    if (audio) return audio;
+    throw Object.assign(new Error('English neural voice unavailable'), {
+      code:'ENGLISH_UNAVAILABLE',
+      userMessage:'Английская озвучка временно недоступна. Текст: '+clean
+    });
+  }
   if (lang === 'ru') {
     if (process.env.EDGE_TTS_DISABLED !== '1') {
       const edge = await require('./edge').russian(clean,rate,gender);
@@ -120,16 +128,73 @@ async function narration(text, key, lang, seconds, custom, gender) {
   }
   throw tooLong();
 }
+// Read presentation timestamps without decoding video or counting the old soundtrack.
+async function videoDuration(render) {
+  const data = await render(['-f','mov','-i','clip.mp4','-map','0:v:0','-c:v','copy',
+    '-f','framecrc','-fs','1048576'],'timing.txt');
+  const log = data.toString('ascii');
+  const tb = log.match(/^#tb 0:\s*(\d+)\/(\d+)/m);
+  let first=Infinity, end=-Infinity;
+  for (const line of log.split('\n')) {
+    if (!line.startsWith('0,')) continue;
+    const [, ,pts,duration]=line.split(',',4).map(Number);
+    first=Math.min(first,pts);
+    end=Math.max(end,pts+duration);
+  }
+  const seconds=tb && (end-first)*Number(tb[1])/Number(tb[2]);
+  if (!(seconds>0 && seconds<=60.999) || data.length>=1048576)
+    throw Object.assign(new Error('Invalid video duration'),{userMessage:'Не удалось определить длину видео. Нужен ролик до 60 секунд.'});
+  return seconds;
+}
+
+// Spread remaining time over existing pauses when the script is unusually short.
+function spaceSpeech(audio, seconds) {
+  const target=Math.round(seconds*22050);
+  const samples=audio.length/2;
+  if (target<=samples) return audio;
+  const gaps=[];
+  let start=0;
+  for (let i=0;i<samples;i++) {
+    if (Math.abs(audio.readInt16LE(i*2))<180) continue;
+    if (start>0 && i-start>=2205) gaps.push(Math.floor((start+i)/2)*2);
+    start=i+1;
+  }
+  if (!gaps.length) return audio;
+  const parts=[];
+  let prev=0,added=0;
+  for (let i=0;i<gaps.length;i++) {
+    const until=Math.round((target-samples)*(i+1)/gaps.length);
+    parts.push(audio.subarray(prev,gaps[i]),Buffer.alloc((until-added)*2));
+    added=until;
+    prev=gaps[i];
+  }
+  return Buffer.concat([...parts,audio.subarray(prev)]);
+}
+
 async function dub(ctx,file,key,script,options={}) {
   const text = await script();
   return job(async(write,render)=>{
-    const seconds = Math.max(1,Math.min(60,file.duration || 15));
-    const {audio,phrase} = await narration(text,key,options.lang || 'ru',Math.max(0.9,seconds-0.25),options.custom,options.gender);
-    await write('voice.raw',audio);
     await write('clip.mp4',await download(ctx,file));
+    const seconds=await videoDuration(render);
+    const lang=options.lang || 'ru';
+    const target=Math.max(seconds*0.95,seconds-0.12);
+    const make = input=>narration(input,key,lang,target*1.22,options.custom,options.gender);
+    let {audio,phrase}=await make(text);
+    const duration=audio.length/44100;
+    if (!options.custom && options.expand && duration<target*0.72) {
+      const count=Math.min(Math.ceil(seconds*3), Math.round(phrase.split(/\s+/).length*target/duration));
+      try {
+        const expanded=await make(await options.expand(count,seconds));
+        if (expanded.audio.length>audio.length) ({audio,phrase}=expanded);
+      } catch { /* Keep the complete first take if the rewrite fails. */ }
+    }
+    const tempo=Math.max(0.82,audio.length/44100/target);
+    await write('voice.raw',spaceSpeech(audio,target*tempo));
+    const filters=['highpass=f=75','atempo='+tempo.toFixed(6),'alimiter=limit=0.94',
+      'aresample=44100','apad','atrim=end_sample='+Math.round(seconds*44100),'asetpts=PTS-STARTPTS'];
     const video = await render(['-f','mov','-i','clip.mp4',...pcm,'-map','0:v:0','-map','1:a:0',
-      '-af','highpass=f=75,alimiter=limit=0.94,apad','-shortest','-t','61',
-      '-c:v','copy','-c:a','aac','-ar','44100','-b:a','96k','-movflags','+faststart'],'dub.mp4');
+      '-af',filters.join(','),'-c:v','copy','-c:a','aac','-ar','44100','-b:a','96k',
+      '-movflags','+faststart'],'dub.mp4');
     if (options.onText) options.onText(phrase);
     return video;
   });

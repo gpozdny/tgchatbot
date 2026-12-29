@@ -264,3 +264,52 @@ test('chat actions refresh only while working and tolerate Telegram failures',as
   ctx.sendChatAction=async()=>{throw new Error('unavailable')};
   assert.equal(await withAction(ctx,'typing',async()=>42),42);
 });
+
+test('English voice and dub use Edge with the selected gender and reject robotic fallback',async t=>{
+  const edge=require('./edge');
+  const disabled=process.env.EDGE_TTS_DISABLED;
+  delete process.env.EDGE_TTS_DISABLED;
+  const seen=[];
+  try {
+    t.mock.method(edge,'english',async(text,rate,gender)=>{
+      seen.push([text,gender]);
+      return text==='Unavailable' ? undefined : Buffer.alloc(44100);
+    });
+    const file=await studio.voice('Good morning','default','en','female');
+    assert.equal(file.toString('ascii',0,4),'OggS');
+    const dub=await studio.narration('Hello','default','en',4,true);
+    assert.equal(dub.audio.length,44100);
+    assert.deepEqual(seen,[['Good morning','female'],['Hello','male']]);
+    await assert.rejects(studio.narration('Unavailable','default','en',4,true,'female'),{code:'ENGLISH_UNAVAILABLE'});
+  } finally { process.env.EDGE_TTS_DISABLED=disabled; }
+});
+
+test('dub matches actual fractional video duration despite rounded Telegram metadata',async t=>{
+  const axios=require('axios');
+  const clip=execFileSync(ffmpegPath(),['-loglevel','error','-f','lavfi','-i','color=blue:s=96x96:r=25:d=4.36',
+    '-c:v','libx264','-bf','0','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1']);
+  t.mock.method(axios,'get',async()=>({data:clip}));
+  const ctx={telegram:{getFileLink:async()=>'https://telegram.invalid/media'}};
+  const prior=process.env.EDGE_TTS_DISABLED;
+  delete process.env.EDGE_TTS_DISABLED;
+  let rewrites=0;
+  try {
+    t.mock.method(require('./edge'),'english',async text=>{
+      const pcm=Buffer.alloc(text==='Hi' ? 44100 : 44100*5);
+      for(let i=0;i<pcm.length/2;i++) pcm.writeInt16LE(Math.round(1800*Math.sin(i/15)),i*2);
+      return pcm;
+    });
+    for(const custom of [true,false]){
+      const result=await studio.dub(ctx,{duration:4},'default',async()=>'Hi',
+        {lang:'en',custom,expand:async()=>{rewrites++;return 'Longer script';}});
+      // FFmpeg writes version-zero track headers in movie time units.
+      const scale=result.readUInt32BE(result.indexOf('mvhd')+16);
+      const video=result.indexOf('tkhd'),sound=result.indexOf('tkhd',video+4);
+      assert.ok(video>0 && sound>video);
+      const lengths=[video,sound].map(offset=>result.readUInt32BE(offset+24)/scale);
+      console.log('Dub seconds (video, audio)',lengths);
+      for (const length of lengths) assert.ok(Math.abs(length-4.36)<0.025);
+    }
+    assert.equal(rewrites,1);
+  } finally {process.env.EDGE_TTS_DISABLED=prior;}
+});

@@ -2543,7 +2543,7 @@ function buildHelpText() {
     '/detect on, off — сравнивать твои высказывания',
     '/roast @ник — прожарка после /roast on, отмена /roast off',
     '/news — газета группы, on и off — выпуск в 21:00 МСК',
-    '/voice female или /voice male — русский голос, /dub female или /dub male — голос видео',
+    '/voice female или /voice male — голос RU и EN, /dub female или /dub male — голос видео',
     '/voice on, off, always или 50 — частота, /voice lang — языки',
     '/quote — карточка цитаты в ответ на сообщение',
     '/sticker — стикер в ответ на фото или видео',
