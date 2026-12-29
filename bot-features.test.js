@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const axios = require('axios');
-const { parseFrequency, reservePost, freeModel, readMedia, mediaRef } = require('./bot-features');
+const { parseFrequency, reservePost, freeModel, readMedia, mediaRef, voicePrompt, voiceAnswer } = require('./bot-features');
 
 test('only free OpenRouter routes', () => {
   assert.ok(freeModel('google/gemma-4-31b-it:free'));
@@ -48,7 +48,29 @@ function mockMedia(t) {
 test('voice goes to Whisper without video processing', async t => {
   const result = await readMedia(ctx, mediaRef({voice:{}}), '', mockMedia(t));
   assert.match(result.text, /voice.ogg/);
+  assert.equal(result.transcript, result.text);
   assert.ok(!result.image);
+});
+test('direct speech is plain text and keeps the message being answered', () => {
+  assert.equal(voicePrompt('Привет!').text, 'Привет!');
+  const prompt = voicePrompt('А где это?', '', 'Видно плитку');
+  assert.match(prompt.text, /Видно плитку/);
+  assert.ok(prompt.text.endsWith('А где это?'));
+});
+test('question about a recording is separate from the quoted speech', () => {
+  const prompt = voicePrompt('Перезвони завтра', 'Когда звонить?');
+  assert.match(prompt.text, /«?Перезвони завтра/);
+  assert.ok(prompt.text.endsWith('Вопрос: Когда звонить?'));
+});
+test('a fictitious voice limitation falls back to actual speech', () => {
+  const reply = 'У меня нет ушей — только слуховой модуль. Перепиши текстом.';
+  assert.equal(voiceAnswer(reply, 'Ты тут?'), 'Распознал так: «Ты тут?»');
+  assert.equal(voiceAnswer('Да, я здесь.', 'Ты тут?'), 'Да, я здесь.');
+});
+test('empty speech is reported before asking the chat model', async t => {
+  const options = mockMedia(t);
+  options.groq.audio.transcriptions.create = async () => ({ text: ' ' });
+  await assert.rejects(readMedia(ctx, mediaRef({voice:{}}), '', options), { code: 'NO_SPEECH' });
 });
 test('video without Google key uses speech and thumbnail', async t => {
   const result = await readMedia(ctx, video, '', mockMedia(t));
