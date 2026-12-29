@@ -1,0 +1,137 @@
+'use strict';
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const exec = require('node:util').promisify(require('node:child_process').execFile);
+const axios = require('axios');
+const { ffmpegPath } = require('./video-frames');
+
+const presets = {
+  default:[163,48,54], therapist:[136,51,38], detective:[145,31,34], hacker:[188,49,32],
+  gopnik:[190,42,63], toxic:[201,36,73], scientist:[156,50,27], anime:[195,77,80],
+  dostoevsky:[131,36,46], lenin:[170,60,74], putin:[141,41,26], nietzsche:[142,34,52],
+  sartre:[148,42,35], camus:[151,46,40], trump:[175,53,78], kafka:[140,40,22],
+  chekhov:[158,45,46], satan:[133,21,66], god:[128,32,31]
+};
+let engine, renderer, busy = false;
+async function speech(text, key) {
+  engine ||= import('@echogarden/espeak-ng-emscripten').then(async mod => {
+    const m = await mod.default();
+    return new m.eSpeakNGWorker();
+  });
+  const speaker = await engine;
+  const [rate,pitch,range] = presets[key] || presets.default;
+  const clean = text.replace(/https?:\/\/\S+/gi,'ссылка').replace(/[\[\]<>_*#\x00-\x1f]/g,' ')
+    .replace(/[^\p{L}\p{N}.,!?:;… —-]/gu,' ').replace(/\s+/g,' ').trim().slice(0,800);
+  if (!clean) throw new Error('Empty voice');
+  speaker.set_voice('ru');
+  speaker.set_rate(rate);
+  speaker.set_pitch(pitch);
+  speaker.set_range(range);
+  const chunks = [];
+  speaker.synthesize(clean, samples => {
+    if (samples?.length) chunks.push(Buffer.from(new Uint8Array(samples.buffer,samples.byteOffset,samples.byteLength)));
+  });
+  if (!chunks.length) throw new Error('No speech');
+  return Buffer.concat(chunks);
+}
+async function job(task) {
+  if (busy) throw Object.assign(new Error(),{userMessage:'Обрабатываю другой файл. Попробуй через несколько секунд.'});
+  busy = true;
+  let dir;
+  try {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(),'tg-studio-'));
+    const write = (name,bytes) => fs.writeFile(path.join(dir,name),bytes,{mode:0o600});
+    const render = async (args,out) => {
+      await exec(ffmpegPath(),['-nostdin','-hide_banner','-loglevel','error','-threads','1',
+        '-filter_threads','1','-protocol_whitelist','file',...args,'-threads','1',out],
+        {cwd:dir,timeout:35000,killSignal:'SIGKILL',windowsHide:true,maxBuffer:64000});
+      return fs.readFile(path.join(dir,out));
+    };
+    return await task(write,render);
+  } finally {
+    try { if(dir) await fs.rm(dir,{recursive:true,force:true,maxRetries:3}); }
+    finally { busy = false; }
+  }
+}
+async function download(ctx,file,limit=20*1024*1024) {
+  if (file.file_size > limit) throw Object.assign(new Error(),{userMessage:'Файл слишком большой.'});
+  const link=await ctx.telegram.getFileLink(file.file_id);
+  const response=await axios.get(String(link),{responseType:'arraybuffer',timeout:18000,maxContentLength:limit});
+  return Buffer.from(response.data);
+}
+const pcm=['-f','s16le','-ar','22050','-ac','1','-i','voice.raw'];
+function voice(text,key) {
+  return job(async(write,render)=>{
+    await write('voice.raw',await speech(text,key));
+    return render([...pcm,'-c:a','libopus','-b:a','32k','-ar','48000','-application','voip'],'voice.ogg');
+  });
+}
+async function dub(ctx,file,key,script) {
+  const text = await script();
+  return job(async(write,render)=>{
+    const seconds = Math.max(1,Math.min(60,file.duration || 15));
+    const audio = await speech(text.slice(0,Math.ceil(seconds*18)),key);
+    await write('voice.raw',audio);
+    await write('clip.mp4',await download(ctx,file));
+    const speed = Math.max(1,Math.min(2,audio.length / (44100*seconds)));
+    return render(['-f','mov','-i','clip.mp4',...pcm,'-map','0:v:0','-map','1:a:0',
+      '-af','atempo='+speed.toFixed(3)+',apad','-shortest','-t',String(seconds),
+      '-c:v','copy','-c:a','aac','-b:a','64k','-movflags','+faststart'],'dub.mp4');
+  });
+}
+function sticker(ctx,file,video) {
+  return job(async(write,render)=>{
+    await write('source',await download(ctx,file,video?20*1024*1024:5*1024*1024));
+    const input=video ? ['-ss',String(Math.max(0,((file.duration || 1)-1)/2)),'-f','mov'] : ['-f','image2pipe'];
+    return render([...input,'-i','source','-an','-frames:v','1','-vf',
+      'scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0',
+      '-c:v','libwebp','-quality','80'],'sticker.webp');
+  });
+}
+function escapeXml(str) {
+  return str.replace(/[\x00-\x1f]/g,' ').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+}
+function wrap(text) {
+  const lines=[];
+  let line='';
+  for (const word of text.split(/\s+/)) {
+    if (line && line.length+word.length>27) { lines.push(line); line=''; }
+    let rest=word;
+    while (rest.length>27) { lines.push(rest.slice(0,27)); rest=rest.slice(27); }
+    line=(line+' '+rest).trim();
+  }
+  if (line) lines.push(line);
+  if (lines.length>9) lines[8]=lines[8].slice(0,25)+'…';
+  return lines.slice(0,9);
+}
+async function quote(ctx,msg,name,text) {
+  return job(async()=>{
+    const api=require('@resvg/resvg-wasm');
+    renderer ||= fs.readFile(require.resolve('@resvg/resvg-wasm/index_bg.wasm')).then(b=>api.initWasm(b));
+    await renderer;
+    const font=await fs.readFile(require.resolve('dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf'));
+    let avatar='<text x="118" y="128" font-size="40" text-anchor="middle" fill="#122629">'+escapeXml(Array.from(name)[0] || '?')+'</text>';
+    if (!msg.sender_chat && msg.from?.id) {
+      try {
+        const profile=await ctx.telegram.getUserProfilePhotos(msg.from.id,0,1);
+        const pic=profile.photos[0]?.[0];
+        if (pic) avatar='<image x="72" y="66" width="92" height="92" clip-path="url(#avatar)" xlink:href="data:image/jpeg;base64,'+
+          (await download(ctx,pic,512*1024)).toString('base64')+'"/>';
+      } catch { /* use initial */ }
+    }
+    const lines=wrap(text), height=310+lines.length*60;
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1200" height="'+height+'" font-family="DejaVu Sans" font-weight="700">'+
+      '<defs><clipPath id="avatar"><circle cx="118" cy="112" r="46"/></clipPath></defs>'+
+      '<rect width="100%" height="100%" fill="#13242b"/><circle cx="118" cy="112" r="46" fill="#8ce5c8"/>'+avatar+
+      '<text x="190" y="123" font-size="34" fill="#8ce5c8">'+escapeXml(name.slice(0,24))+'</text>'+
+      '<text x="1090" y="164" font-size="140" fill="#8ce5c8" text-anchor="end">“</text>'+
+      lines.map((line,i)=>'<text x="74" y="'+(238+i*60)+'" font-size="42" fill="#fffdf3">'+escapeXml(line)+'</text>').join('')+
+      '<path stroke="#537078" d="M75 '+(height-87)+'h1050"/><text x="76" y="'+(height-40)+'" font-size="23" fill="#adbec1">ЦИТАТА ДНЯ    /    '+new Date(msg.date*1000).toISOString().slice(0,10)+'</text></svg>';
+    const instance=new api.Resvg(svg,{font:{fontBuffers:[font],loadSystemFonts:false,defaultFontFamily:'DejaVu Sans'}});
+    const image=instance.render();
+    try { return Buffer.from(image.asPng()); }
+    finally { image.free?.(); instance.free?.(); }
+  });
+}
+module.exports={voice,quote,dub,sticker,wrap,presets};
