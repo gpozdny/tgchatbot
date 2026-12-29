@@ -17,3 +17,22 @@ jobs:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: node --check index.js && npm test
+      - name: Check voice model metadata and Russian phonemes
+        run: |
+          npm view onnxruntime-node@1.17.3 dependencies dist.unpackedSize dist.integrity
+          node --input-type=module <<'JS'
+          import load from '@echogarden/espeak-ng-emscripten';
+          const m=await load(), e=await new m.eSpeakNGWorker();
+          e.set_voice('ru');
+          console.log('IPA',String(e.synthesize_ipa('Привет! Как твои дела?').ipa));
+          const id='IhorShevchuk/piper1-voices-fp16-quantized';
+          const data=await fetch('https://huggingface.co/api/models/'+id+'?blobs=true').then(r=>r.json());
+          console.log('revision',data.sha);
+          for (const f of data.siblings.filter(f=>f.rfilename.startsWith('ru/ru_RU/dmitri/medium/'))) console.log('VOICEFILE',f.rfilename,f.size,f.lfs?.sha256);
+          const base='https://huggingface.co/'+id+'/resolve/'+data.sha+'/ru/ru_RU/dmitri/medium/';
+          for(const f of ['MODEL_CARD','ru_RU-dmitri-medium.onnx.json']){
+            const r=await fetch(base+f); const s=await r.text();
+            if(s.startsWith('{')){const c=JSON.parse(s);console.log('CONFIG',JSON.stringify([c.espeak,c.audio,c.inference,c.num_speakers]))}
+            else console.log('CARD',s.slice(0,600).replaceAll('\n',' '));
+          }
+          JS
